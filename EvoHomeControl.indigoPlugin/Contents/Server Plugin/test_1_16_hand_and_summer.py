@@ -25,10 +25,16 @@ def _hand(dev, changed, mode="temporary override", setpoint="22.0"):
 
 
 class TestHoldUntil(unittest.TestCase):
+    """The rules for a change made at the controller with the hold length set to 0.
+    Since 1.35.0 the usual 60 minutes covers these changes too (test_1_35)."""
 
     def setUp(self):
         hl._MANUAL_ANNOUNCED.clear()
         hl._SENT.clear()
+        hl.set_hand_hold_minutes(0)
+
+    def tearDown(self):
+        hl.set_hand_hold_minutes(hl.HAND_HOLD_DEFAULT_MINS)
 
     def test_a_morning_change_holds_until_the_plan_next_moves(self):
         dev = _hand(FakeZone(), datetime(2026, 10, 20, 8, 15))
@@ -74,9 +80,11 @@ class TestHoldIsSaidOnce(unittest.TestCase):
         self.lines = []
         self._saved = hl._log
         hl._log = lambda msg, **k: self.lines.append(msg)
+        hl.set_hand_hold_minutes(0)      # the until-midnight wording belongs to 0
 
     def tearDown(self):
         hl._log = self._saved
+        hl.set_hand_hold_minutes(hl.HAND_HOLD_DEFAULT_MINS)
 
     def test_one_line_when_it_starts_and_one_when_it_ends(self):
         dev = _hand(FakeZone(), datetime.now() - timedelta(minutes=5))

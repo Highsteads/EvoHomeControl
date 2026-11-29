@@ -74,7 +74,8 @@ class TestTellingThemApart(unittest.TestCase):
         self.assertEqual(hl.manual_hold_until(dev, PLAN, now=datetime(2026, 10, 9, 8, 5)),
                          datetime(2026, 10, 9, 9, 30))
 
-    def test_a_change_at_the_controller_keeps_the_old_rule(self):
+    def test_a_change_at_the_controller_keeps_the_old_rule_with_the_length_at_0(self):
+        hl.set_hand_hold_minutes(0)
         dev = FakeZone()
         dev.states.update({"setpointSource": "manual", "zoneMode": "temporary override",
                            "setpointHeat": "22.0",
@@ -116,7 +117,11 @@ class TestTellingThemApart(unittest.TestCase):
         self.assertEqual(set(out), {"1", "3"}, "a room not held, and one that cannot be read, are left out")
         self.assertEqual(out["1"]["room"], "En Suite")
         self.assertAlmostEqual(out["1"]["until"], (made + timedelta(minutes=60)).timestamp(), delta=1)
-        self.assertEqual(out["3"], {"room": "Bathroom", "until": None})
+        # 1.35.0: a permanent setting made at the controller ends after the same hour.
+        self.assertEqual(out["3"]["room"], "Bathroom")
+        self.assertAlmostEqual(out["3"]["until"], (made + timedelta(minutes=60)).timestamp(), delta=1)
+        hl.set_hand_hold_minutes(0)
+        self.assertEqual(hl.hand_holds(rooms, {3: fixed})["3"], {"room": "Bathroom", "until": None})
         import json
         json.dumps(out)      # it goes into plugin_state.json as it is
 
@@ -172,6 +177,7 @@ class TestTellingThemApart(unittest.TestCase):
         self.assertIsNone(hl.manual_hold_until(dev, PLAN, now=datetime(2026, 10, 9, 8, 0)))
 
     def test_a_hand_change_on_the_controller_still_holds_for_good(self):
+        hl.set_hand_hold_minutes(0)      # with the usual 60 it ends after an hour (1.35.0)
         dev = FakeZone()
         dev.states.update({"setpointSource": "manual", "zoneMode": "permanent override",
                            "setpointHeat": "20.0",

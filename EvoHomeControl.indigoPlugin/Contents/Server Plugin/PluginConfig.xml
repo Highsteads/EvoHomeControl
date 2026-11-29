@@ -83,10 +83,10 @@
         <Label>Each setting is sent to Evohome for this long and renewed about once an hour, so if Indigo or the plugin stops the house goes back to the timetable on the Evohome controller. Needs RAMSES ESP 1.12.0 or later. The summer 8 degree hold is always permanent.</Label>
     </Field>
     <Field id="handHoldMinutes" type="textfield" defaultValue="60">
-        <Label>Hold a temperature set through Indigo for (minutes):</Label>
+        <Label>Hold a temperature set by hand for (minutes):</Label>
     </Field>
     <Field id="lbl_hand_hold" type="label" fontSize="small" alignWithControl="true">
-        <Label>When you set a room from the Indigo client, the Home app or a dashboard, the plugin leaves it alone for this long and then puts the room back on its plan. 60 is the usual value. 0 means until the room's plan next changes, or midnight if that is sooner. A room changed at the Evohome controller, on a valve or in the Evohome app is not affected.</Label>
+        <Label>When somebody sets a room by hand, the plugin leaves it alone for this long and then puts the room back on its plan. It is the same wherever the change was made: the Indigo client, the Home app, a dashboard, the Evohome controller, a radiator valve or the Evohome app. 60 is the usual value. 0 means until the room's plan next changes, or midnight if that is sooner, and a permanent setting made at the controller then stays until somebody ends it.</Label>
     </Field>
 
     <Field id="sep_floor" type="separator"/>

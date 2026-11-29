@@ -12,8 +12,18 @@ import types
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 LONDON = ZoneInfo("Europe/London")
 STAMP  = "%Y-%m-%d %H:%M:%S"
+
+
+@pytest.fixture(autouse=True)
+def _until_the_plan_changes(hl):
+    """These are the rules with the hold length set to 0. Since 1.35.0 the usual 60
+    minutes covers a change made at the controller too, and is tested in test_1_35."""
+    hl.set_hand_hold_minutes(0)
+    yield
 
 
 def _hand(changed, epoch=None):

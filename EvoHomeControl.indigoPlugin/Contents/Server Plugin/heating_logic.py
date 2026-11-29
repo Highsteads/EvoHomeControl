@@ -523,8 +523,15 @@ _MANUAL_ANNOUNCED = {}
 # a Bedroom 1 change the same minute was held until midnight. A change made through Indigo
 # (the client, the Home app, a dashboard) is now held for this many minutes from the moment
 # it was made, whatever the plan does meanwhile, and then the room goes back to its plan.
-# 0 keeps the old rule. A change made at the controller, on a valve or in the Evohome app
-# is unchanged: it carries its own end time, or stays for as long as it is permanent.
+# 0 keeps the old rule.
+#
+# EVERY CHANGE MADE BY HAND IS HELD FOR THAT LENGTH (1.35.0). Until then a change made at
+# the controller, on a valve or in the Evohome app kept its own rule: until the plan next
+# changed, or for as long as it stayed a permanent setting. On 28-Nov-2026 the Conservatory
+# was set to 25 that way at 13:38 and stayed there for 26 hours with its sliding door
+# shut. CliveS, 29-Nov: "make any radiator that is manually increased or decreased to go
+# back to the schedule after 1 hour and not stay at the manual overide". So the same
+# minutes now apply wherever the change was made; with 0 the old rules stand for both.
 HAND_HOLD_DEFAULT_MINS = 60
 HAND_HOLD_MAX_MINS     = 720
 _HAND_HOLD = {"minutes": HAND_HOLD_DEFAULT_MINS}
@@ -694,7 +701,7 @@ def manual_hold_end_epoch(dev, hours, now=None):
     if source == "indigo":
         if not _changed_through_indigo(dev, changed):
             return None
-    elif mode == "permanent override":
+    elif mode == "permanent override" and _HAND_HOLD["minutes"] <= 0:
         return "permanent"
     # Walk REAL hours from the moment of the change, as next_plan_change does (1.25.6,
     # review finding 7). The walk used to step through local wall-clock times, so on the
@@ -702,9 +709,10 @@ def manual_hold_end_epoch(dev, hours, now=None):
     # compared as a local time that repeats an hour in October.
     now_epoch = _now_epoch(now)
     changed_epoch = _changed_epoch(states, changed, now_epoch)
-    if source == "indigo" and _HAND_HOLD["minutes"] > 0:
-        # A set length from the moment of the change (1.28.0); real seconds, so the
-        # clocks changing cannot shorten or lengthen it.
+    if _HAND_HOLD["minutes"] > 0:
+        # A set length from the moment of the change (1.28.0 through Indigo, 1.35.0 for
+        # the controller, a valve and the app too); real seconds, so the clocks changing
+        # cannot shorten or lengthen it.
         end_epoch = changed_epoch + _HAND_HOLD["minutes"] * 60
     else:
         end_epoch = _hold_end_epoch(changed_epoch, hours)
@@ -755,6 +763,34 @@ def boost_since_for(room_name, is_boost, boost_since, timed_boost_active,
     return max(known) if known else None
 
 
+def _slide_door_reads_shut():
+    """True only when the Conservatory sliding door's contact positively reads shut. A
+    missing device or state is not a reading, so it is never taken as shut here."""
+    try:
+        value = indigo.devices[DEV_SLIDE_DOOR_ID].states.get("contact")
+    except Exception:
+        return False
+    return value is not None and str(value).strip().lower() in ("true", "1", "closed")
+
+
+def door_shut_beats_hand(room_name, dev):
+    """True when a setting made by hand must not be held because the Conservatory's
+    sliding door is shut (1.35.0, CliveS: "Yes build it"). It covers a change made on the
+    valve, at the controller or in the Evohome app; one made through Indigo keeps its
+    hold. The room then gets what its rules give, which with the door shut is 12."""
+    if room_name != "Conservatory":
+        return False
+    try:
+        if dev.states.get("setpointSource") != "manual":
+            return False
+    except AttributeError:
+        return False
+    return _slide_door_reads_shut()
+
+
+_DOOR_BEAT_ANNOUNCED = {}
+
+
 def hand_set_before(dev, since_epoch, now=None):
     """True when the zone's setpoint last changed before since_epoch (seconds since the
     epoch). A timed boost started later is the newer instruction, so it replaces that
@@ -789,6 +825,8 @@ def hand_holds(rooms, devices, now=None, replaced_before=None):
             end = manual_hold_end_epoch(devices[dev_id], hours, now)
             if (end is not None and room in replaced_before
                     and hand_set_before(devices[dev_id], replaced_before[room], now)):
+                end = None
+            if end is not None and door_shut_beats_hand(room, devices[dev_id]):
                 end = None
         except Exception:
             continue
@@ -850,6 +888,7 @@ def check_manual_hold(room, dev, hours, now=None, log_buffer=None):
         else:
             how = f"until {_clock_words(held)}"
         where = " through Indigo" if dev.states.get("setpointSource") == "indigo" else ""
+        # "permanent" is only possible with the hold length set to 0 (1.35.0).
         _log(f"{room} was set to {value} by hand{where}, so the heating plugin leaves it "
              f"alone {how}.", log_buffer=log_buffer)
     return True
@@ -1986,6 +2025,16 @@ def process_room_temperature(
             if _MANUAL_ANNOUNCED.pop(room_name, None) is not None:
                 _log(f"{room_name}: the boost replaces the setting made by hand.",
                      log_buffer=log_buffer)
+        elif door_shut_beats_hand(room_name, dev_radiator):
+            # Said once for each change made by hand, and only while that change would
+            # otherwise have been held.
+            key = str(dev_radiator.states.get("setpointChangedAt", ""))
+            if (manual_hold_end_epoch(dev_radiator, plan_hours) is not None
+                    and _DOOR_BEAT_ANNOUNCED.get(room_name) != key):
+                _DOOR_BEAT_ANNOUNCED[room_name] = key
+                _MANUAL_ANNOUNCED.pop(room_name, None)
+                _log(f"{room_name} was set by hand, but its sliding door is shut, so the "
+                     f"heating plugin puts it back on its plan.", log_buffer=log_buffer)
         elif check_manual_hold(room_name, dev_radiator, plan_hours, log_buffer=log_buffer):
             return
 

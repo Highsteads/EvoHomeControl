@@ -4,8 +4,18 @@
 # Description: EvoHome Heating Controller — Indigo plugin main class
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
-# Date:        26-11-2026 UK
-# Version:     1.34.2
+# Date:        29-11-2026 UK
+# Version:     1.35.0
+#
+# v1.35.0 (29-11-2026): every change made by hand is held for handHoldMinutes (60), wherever it was
+#   made. A change at the controller, on a valve or in the Evohome app used to last until the plan
+#   next changed, or for good while it stayed a permanent setting: the Conservatory sat at 25 for 26
+#   hours from 13:38 on 28-11 with its sliding door shut. CliveS: "make any radiator that is manually
+#   increased or decreased to go back to the schedule after 1 hour and not stay at the manual
+#   overide". heating_logic.manual_hold_end_epoch: one length for "manual" and "indigo"; 0 keeps the
+#   old rules for both. Also the Conservatory's shut sliding door beats a change made that way at
+#   once (door_shut_beats_hand, a positive shut reading only; a change through Indigo keeps its
+#   hold). test_1_35_manual_one_hour.py.
 #
 # v1.34.2 (26-11-2026): the hourly "** SNOW FORECAST **" line is INFO, not WARNING (CliveS: not wanted
 #   in the Event Log). With the dump pref off it stays out of the Event Log; the daily log keeps it.
@@ -711,7 +721,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.34.2"
+PLUGIN_VERSION  = "1.35.0"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # En Suite humidity reading — used only to LOG what the drying run achieved, never
