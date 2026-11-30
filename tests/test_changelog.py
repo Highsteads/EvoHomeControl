@@ -19,7 +19,6 @@ import pytest
 REPO      = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHANGELOG = os.path.join(REPO, "docs", "changelog.md")
 PLIST     = sorted(glob.glob(os.path.join(REPO, "*.indigoPlugin", "Contents", "Info.plist")))[0]
-PLUGIN_PY = os.path.join(os.path.dirname(PLIST), "Server Plugin", "plugin.py")
 
 
 def _version():
@@ -49,10 +48,3 @@ def test_no_version_is_listed_twice():
     entries = _entries()
     dupes = sorted({v for v in entries if entries.count(v) > 1})
     assert not dupes, f"listed more than once: {dupes}"
-
-
-def test_plugin_py_header_history_mentions_this_version():
-    with open(PLUGIN_PY, encoding="utf-8") as fh:
-        head = fh.read(20000)
-    assert re.search(r"^#\s+v" + re.escape(_version()) + r"\b", head, re.M), (
-        f"plugin.py header has no '# v{_version()}' history line")

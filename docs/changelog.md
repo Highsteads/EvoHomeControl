@@ -7,6 +7,10 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.2 - 30 November 2026
+
+Housekeeping only: nothing changes in how the plugin works. The test files moved out of the plugin bundle into the repository's tests folder, so the bundle holds only what Indigo runs. The long version history at the top of plugin.py now lives only in the changelog.
+
 ## 1.35.1 - 30 November 2026
 
 - **The Conservatory's shut sliding door now beats every change made by hand.** In 1.35.0 a temperature set through Indigo, the Home app or a dashboard kept its hour even with the door shut. Now it is treated like a change on the valve or the controller: the room goes back to its 12 degrees at the next check, and the Event Log says so once. With the door open a change made by hand keeps its hour as before.

@@ -13,7 +13,7 @@ import tempfile
 import types
 import unittest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 if "indigo" not in sys.modules:       # no Indigo runtime needed

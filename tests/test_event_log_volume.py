@@ -30,7 +30,7 @@ from datetime import datetime
 # CI runs `unittest discover` from inside this folder, but pytest from the repo
 # root leaves cwd there and only puts this folder on sys.path - so a relative
 # open() passes under one runner and raises FileNotFoundError under the other.
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 
 
 # ---------------------------------------------------------------------------
