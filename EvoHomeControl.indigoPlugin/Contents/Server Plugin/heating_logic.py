@@ -775,15 +775,11 @@ def _slide_door_reads_shut():
 
 def door_shut_beats_hand(room_name, dev):
     """True when a setting made by hand must not be held because the Conservatory's
-    sliding door is shut (1.35.0, CliveS: "Yes build it"). It covers a change made on the
-    valve, at the controller or in the Evohome app; one made through Indigo keeps its
-    hold. The room then gets what its rules give, which with the door shut is 12."""
+    sliding door is shut. From 1.35.1 it covers every hand change, one made through
+    Indigo included (CliveS, 30-11-2026: "a shut door always wins"); 1.35.0 let a change
+    through Indigo keep its hour. The room then gets what its rules give, which with the
+    door shut is 12. `dev` is kept for the callers; only the door decides."""
     if room_name != "Conservatory":
-        return False
-    try:
-        if dev.states.get("setpointSource") != "manual":
-            return False
-    except AttributeError:
         return False
     return _slide_door_reads_shut()
 

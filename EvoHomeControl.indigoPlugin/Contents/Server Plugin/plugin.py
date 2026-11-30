@@ -4,8 +4,13 @@
 # Description: EvoHome Heating Controller — Indigo plugin main class
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
-# Date:        29-11-2026 UK
-# Version:     1.35.0
+# Date:        30-11-2026 UK
+# Version:     1.35.1
+#
+# v1.35.1 (30-11-2026): the Conservatory's shut sliding door beats every change made by hand, one
+#   made through Indigo included (CliveS: "a shut door always wins"). heating_logic.
+#   door_shut_beats_hand no longer asks where the change came from; 1.35.0 let a change through
+#   Indigo keep its hour. A positive shut reading only, as before.
 #
 # v1.35.0 (29-11-2026): every change made by hand is held for handHoldMinutes (60), wherever it was
 #   made. A change at the controller, on a valve or in the Evohome app used to last until the plan
@@ -721,7 +726,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.0"
+PLUGIN_VERSION  = "1.35.1"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # En Suite humidity reading — used only to LOG what the drying run achieved, never

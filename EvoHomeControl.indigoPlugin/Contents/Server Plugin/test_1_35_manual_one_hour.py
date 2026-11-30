@@ -139,9 +139,26 @@ class TestTheShutSlidingDoor(_Rooms):
         _indigo.devices[hl.DEV_SLIDE_DOOR_ID] = FakeDevice({})
         self.assertFalse(hl.door_shut_beats_hand("Conservatory", dev))
 
-    def test_a_setting_made_through_indigo_keeps_its_hold(self):
+    def test_a_setting_made_through_indigo_is_beaten_too(self):
+        # 1.35.1, CliveS: "a shut door always wins".
         dev = self._conservatory(True, source="indigo")
-        self.assertFalse(hl.door_shut_beats_hand("Conservatory", dev))
+        self.assertTrue(hl.door_shut_beats_hand("Conservatory", dev))
+        msgs = self._go()
+        self.assertEqual(self.written, [(hl.DEV_CONSERVATORY_ID, 12)])
+        self.assertEqual(msgs["Conservatory"], 5)
+        out = hl.hand_holds(((hl.DEV_CONSERVATORY_ID, "Conservatory", PLAN),),
+                            {hl.DEV_CONSERVATORY_ID: dev})
+        self.assertEqual(out, {})
+
+    def test_through_indigo_with_the_door_open_keeps_its_hour(self):
+        self._conservatory(False, source="indigo")
+        saved = hl._changed_through_indigo
+        hl._changed_through_indigo = lambda dev, changed: True
+        try:
+            self._go()
+        finally:
+            hl._changed_through_indigo = saved
+        self.assertEqual(self.written, [])
 
     def test_no_other_room_is_touched(self):
         dev = self._conservatory(True)

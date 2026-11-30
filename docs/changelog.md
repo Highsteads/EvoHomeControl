@@ -7,6 +7,10 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.1 - 30 November 2026
+
+- **The Conservatory's shut sliding door now beats every change made by hand.** In 1.35.0 a temperature set through Indigo, the Home app or a dashboard kept its hour even with the door shut. Now it is treated like a change on the valve or the controller: the room goes back to its 12 degrees at the next check, and the Event Log says so once. With the door open a change made by hand keeps its hour as before.
+
 ## 1.35.0 - 29 November 2026
 
 - **A radiator changed by hand goes back to its plan after an hour, wherever the change was made.** A room turned up or down on its valve, at the Evohome controller or in the Evohome app used to be left alone until its plan next changed, and a permanent setting made that way stayed until somebody ended it. My Conservatory was set to 25 degrees on a Saturday afternoon and was still there the next afternoon. Such a change is now held for the same hour as one made through Indigo, and then the room goes back to its plan. The setting that decides the hour is now called **Hold a temperature set by hand for (minutes)**; with 0 the old rules stand.

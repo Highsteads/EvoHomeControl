@@ -25,7 +25,7 @@ The same goes for a room changed through Indigo itself, from the Indigo client, 
 
 The **Hold a temperature set by hand for** setting changes the hour. With 0 a change lasts until the room's plan next changes, or midnight if that is sooner, and a room set permanently at the controller is then left alone until somebody puts it back on its timetable, for example by pressing **Auto** on the controller.
 
-The Conservatory has one more rule. While its sliding door is shut, a change made on its valve, at the controller or in the Evohome app is not held at all: the room goes back to 12 degrees at the next check. A change made through Indigo with the door shut keeps its hour.
+The Conservatory has one more rule. While its sliding door is shut, a change made by hand is not held at all, wherever it was made: the room goes back to 12 degrees at the next check.
 
 Because that timetable is the fallback, the plugin checks it every morning at 4am against its own plans, room by room, using the copy RAMSES ESP reads from the controller each night. If a room differs, the Event Log says where and you get one Pushover message.
 
