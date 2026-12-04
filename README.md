@@ -16,7 +16,7 @@ This plugin lets [Indigo](https://www.indigodomo.com) run the heating in a house
 - **Follows the weather,** taking a degree or two off as it gets milder outside, turning radiators down above 14 degrees, and adding a little heat when snow is forecast. It reads an Ecowitt weather station if you have one, and OpenWeatherMap if not.
 - **Turns a radiator down when its window or door is open,** and back up when it shuts.
 - **Stops rooms overheating,** turning a radiator down before the room overshoots, and can send a Pushover message and an email if a room stays well above where it should be. Those messages are switched off in this version.
-- **Boosts the living areas** by two degrees for one or two hours, then puts them back.
+- **Boosts the living areas,** holding them at 22 degrees for one or two hours, then puts them back.
 - **Away and both out modes,** switched by Indigo variables, hold the house at a safe, cheaper temperature.
 - **Shuts the heating off for summer** between dates you choose, with a menu item to have it back for 24 hours.
 - **Looks after the En Suite** — a warm room from 6am on winter mornings with the underfloor heating on, and a morning drying run on cold summer mornings to deal with wet towels.
