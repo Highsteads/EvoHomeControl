@@ -13,6 +13,7 @@
 
 import json
 import os
+import sys
 import tempfile
 import time
 import types
@@ -88,8 +89,11 @@ def test_with_no_location_nothing_is_fetched_and_the_fallback_is_used(monkeypatc
     cache = os.path.join(folder, "weather_cache.json")
     with open(cache, "w", encoding="utf-8") as f:     # a fresh cache from open sea
         json.dump({"fetched_at": time.time(), "data": {"current": {"temp": 27.0}}}, f)
-    import requests
-    monkeypatch.setattr(requests, "get", lambda *a, **k: pytest.fail("fetched with no location"))
+    # A stand-in requests module (weather.py imports requests inside update()). CI installs
+    # only pytest, so the real one is not there, and it is not needed to prove nothing is fetched.
+    fake = types.ModuleType("requests")
+    fake.get = lambda *a, **k: pytest.fail("fetched with no location")
+    monkeypatch.setitem(sys.modules, "requests", fake)
     w = wx.WeatherData(api_key="made-up-key", cache_path=cache, lat=None, lon=None, bypass_temp=6.0)
     assert w.update() is False
     assert w.get_outdoor_temp() == 6.0
