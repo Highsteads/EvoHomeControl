@@ -18,17 +18,25 @@ When it starts, the plugin checks that each radiator and mode variable it knows 
 
 Neither the **Overheat alert email** setting nor the shared settings file has an address. Fill one in, or ignore it if you do not want the alerts by email. The heating is not affected.
 
-## The log says "No OWM API key found"
+## The log says "There is no OpenWeatherMap API key"
 
-The plugin has no OpenWeatherMap key. The heating still runs on your Ecowitt sensor, or on the **Fallback temperature** if you have no Ecowitt sensor, but there is no snow forecast. Add the key in the settings or the shared settings file.
+The plugin has no OpenWeatherMap key. The heating still runs on your Ecowitt sensor, or on the **Fallback temperature** if you have no Ecowitt sensor, but there is no snow forecast. Add the key in the settings or the shared settings file. The plugin says this once, not at every heating check.
 
-## The log says the Ecowitt device is offline, and it is falling back to OWM
+## The log says fetching the weather from OpenWeatherMap failed
 
-The plugin cannot read your Ecowitt outdoor sensor, so it is using OpenWeatherMap's temperature for your area instead. It says so at most once every 30 minutes. Check the Ecowitt plugin and the station. If the station will be out of action for a while, tick **Force OWM temperature** in the settings.
+The plugin asked OpenWeatherMap for the weather and got no usable answer, and the line gives the reason. It keeps the weather it already had, and tries again at each heating check. It says so once, again if the reason changes, and *The weather is being fetched from OpenWeatherMap again* once it works. Weather more than three hours old is not used for the outdoor temperature.
+
+## The log says the Ecowitt outdoor sensor is offline, or its reading is not used
+
+The plugin cannot read your Ecowitt outdoor sensor, so it takes the outdoor temperature from OpenWeatherMap instead, or the **Fallback temperature** when OpenWeatherMap has none. It says so at most once every 30 minutes. Check the Ecowitt plugin and the station. If the station will be out of action for a while, tick **Force OWM temperature** in the settings.
 
 ## The log says the Ecowitt outdoor reading has not changed for so many minutes
 
-Your Ecowitt outdoor sensor has stopped updating, so the plugin is using OpenWeatherMap's temperature for your area instead. The Ecowitt plugin still shows the device as online, which is why the plugin goes by how old the reading is. Check the Ecowitt station and its plugin.
+Your Ecowitt outdoor sensor has stopped updating, so the plugin takes the outdoor temperature from OpenWeatherMap instead, or the fallback. The Ecowitt plugin still shows the device as online, which is why the plugin goes by how old the reading is. Check the Ecowitt station and its plugin.
+
+## The log says the heating works from the fallback temperature
+
+Neither the Ecowitt sensor nor OpenWeatherMap has given an outdoor temperature, so every room's weather adjustment uses the **Fallback temperature** from the settings, 6 degrees to start with. The line says so once, and another line says when a real reading comes back. The outdoor records are not changed while the fallback is in use. Look at the lines just before it for the reason, such as an Ecowitt sensor that is offline and an OpenWeatherMap fetch that failed.
 
 ## The log says no temperature has been reported for a zone
 
@@ -36,15 +44,21 @@ The room's temperature has not been reported for more than 45 minutes, so its te
 
 ## The log says a room's controller timetable does not match its plan
 
-Every morning at 4am the plugin compares the timetable stored on the Evohome controller with its own plan for each room. That timetable is what a room goes back to if Indigo stops, so the two should agree. The line says the first time of day where they differ, such as *Dining Room: at 6am on Monday the controller has 16 degrees where the plan has 18.* Somebody may have changed the timetable on the controller or in the Evohome app. Write the plans to the controller again, or change the plan to match. You also get one Pushover message when the list of rooms that differ changes.
+Every morning at 4am the plugin compares the timetable stored on the Evohome controller with its own plan for each room. That timetable is what a room goes back to if Indigo stops, so the two should agree. The line says the first time of day where they differ, such as *Dining Room: at 6am on Monday the controller has 16 degrees where the plan has 18.* Somebody may have changed the timetable on the controller or in the Evohome app. Write the plans to the controller again, or change the plan to match. Each difference is logged once a day, not at every retry. You also get one Pushover message when the list of rooms that differ, or how they differ, changes, and not again for the same differences.
 
 ## The log says RAMSES ESP has not read the Evohome timetable
 
-The rooms named have no timetable reading from the last 30 hours, so they could not be checked. RAMSES ESP reads them at 3:15am. Check that RAMSES ESP is running and its gateway is online, or use its **Read Evohome Timetables Now** menu item. While any room could not be checked, the plugin checks again every hour that day, so a reading that arrives later in the morning is still checked. A room with no timetable reading at all is named in its own line, and if no room could be checked the log says so, rather than saying the timetables match.
+The rooms named have no timetable reading from the last 30 hours, so they could not be checked. RAMSES ESP reads them at 3:15am. Check that RAMSES ESP is running and its gateway is online, or use its **Read Evohome Timetables Now** menu item. When none of the radiators carries a timetable at all, the log says so once a day: the check needs RAMSES ESP 1.13.0 or later. While any room could not be checked, the plugin checks again every hour that day, so a reading that arrives later in the morning is still checked. A room with no timetable reading at all is named in its own line, and if no room could be checked the log says so, rather than saying the timetables match.
 
 ## The log says radiator settings are not reaching Evohome
 
 RAMSES ESP could not send the plugin's settings, and the line gives its reason, such as *the gateway is offline* or *the gateway is not hearing the Evohome controller*. Nothing was sent, so the plugin does not treat the rooms as changed, and it tries every room again each cycle. It says this once, and once more when the Evohome controller has taken a setting again, which it judges from the room showing the temperature that was sent. Check the RAMSES ESP plugin and its gateway.
+
+If every setting has been refused for two hours, you also get a Pushover message titled *The heating cannot reach the radiators*, and an email to the overheat alert address if one is set. Meanwhile the rooms follow the Evohome controller's own timetable, so open windows, away mode and boosts no longer change them. One more message, *The heating can reach the radiators again*, follows when a setting gets through.
+
+## The log says Evohome holds a radiator at no more than so many degrees
+
+That radiator has its own highest temperature set on the Evohome controller, and the plugin asked for more. The controller set the highest it allows. This is not a fault, and the plugin does not treat it as a change made by hand. If you want the room warmer, raise that radiator's limit on the controller. The line is given once for each room and temperature.
 
 ## Every radiator is at 8 degrees
 
@@ -67,6 +81,10 @@ The RAMSES ESP plugin has no temperature reading for that radiator. The plugin d
 ## The log says a window or door sensor has not reported, is offline or has never said whether it is open
 
 The plugin cannot trust that sensor, so it does not take its window or door as open, and the room keeps its heating as if it were shut. For the Conservatory's sliding door the room follows its plan, neither held at 12 degrees for a shut door nor boosted for an open one. Check the sensor's battery and that zigbee2mqtt can see it. The Event Log says when it reports again. A sensor is not trusted once it has not been heard from for 13 hours. Most window sensors check in every few hours even when nothing moves, and 13 hours lets a slow one miss a few check-ins, but one that only reports when it opens or shuts would be counted as not reporting after 13 quiet hours.
+
+## The log says the En Suite floor heating thermostat has still not reported Off
+
+The plugin turned the underfloor heating off, at 10am, for away mode or at the end of an early start, and sent the off again at each heating check, no more than once every ten minutes, but the thermostat never reported that it was off. After six tries it stops sending and says so once, because the floor may still be heating. Check the thermostat and its power switch. It starts again the next time the floor is turned on or off.
 
 ## The log says the En Suite floor heating is kept off until the window sensor reports again
 
@@ -92,7 +110,7 @@ The Boost variable has no end of its own, unlike a timed boost, so the plugin me
 
 No timed boost was running, so there was nothing to cancel, and the Event Log says so.
 
-## A timed boost is "Ignored — whole-house summer shut-off is active"
+## A timed boost is "Ignored, because the whole-house summer shut-off is on"
 
 A timed boost does not start during the summer shut-off. Choose **Force Heating On (24 hours)** first, then start the boost.
 
@@ -108,6 +126,10 @@ Choose **Plugins → EvoHome Heating Controller → Show En Suite Drying Run Sta
 ## The log says "The drying run is held off because..."
 
 The plugin cannot be sure the En Suite window is shut — its sensor is missing, disabled, offline, owned by a stopped plugin, or has never reported. Until it can read the sensor, it will not hold the radiator warm. Check the window sensor in Indigo.
+
+## Save in the settings marks a box and will not close
+
+A box that takes a number or a device ID holds something the plugin cannot use, such as a minus number of minutes, a word, or a device ID that no Indigo device has. The note beside the box says what it needs. Put it right, or clear a device ID box, and click Save again.
 
 ## An overheating alert did not reach my phone
 

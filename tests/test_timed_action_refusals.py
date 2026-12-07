@@ -18,6 +18,7 @@ from datetime import timedelta
 import pytest
 
 from house_clock import house_now
+import scratch_folders
 
 FMT   = "%Y-%m-%d %H:%M"
 UNTIL = "2026-11-02 07:00"
@@ -25,12 +26,14 @@ UNTIL = "2026-11-02 07:00"
 
 class _Ramses:
     """RAMSES ESP as the plugin sees it. `answer` is what executeAction hands back
-    (1.18.0 and later answer {"accepted", "reason"}); `raises` makes it raise."""
+    (1.18.0 and later always answer {"accepted", "reason"}, so the default is an
+    accepted one); `raises` makes it raise."""
 
     def __init__(self, version="1.19.3", enabled=True, running=True):
         self.pluginVersion = version
         self.enabled, self.running = enabled, running
-        self.raises, self.answer, self.calls = None, None, []
+        self.raises, self.calls = None, []
+        self.answer = {"accepted": True, "reason": ""}
 
     def isEnabled(self):
         return self.enabled
@@ -50,7 +53,7 @@ def wire(hl, indigo_mod, monkeypatch):
     rec = types.SimpleNamespace(ramses=_Ramses(), permanent=[], lines=[])
     monkeypatch.setattr(indigo_mod, "server", types.SimpleNamespace(
         log=lambda msg, level=None, **k: rec.lines.append((msg, level)),
-        getInstallFolderPath=lambda: "/tmp/evohome-test",
+        getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
         getPlugin=lambda pid: rec.ramses))
     monkeypatch.setattr(indigo_mod, "thermostat", types.SimpleNamespace(
         setHeatSetpoint=lambda dev, value=None: rec.permanent.append((dev.id, value))))
@@ -232,3 +235,75 @@ def test_an_end_time_hold_must_show_its_own_end_time(hl, wire):
     assert hl._recovery_confirmed(zone) is False
     zone.states["zoneOverrideUntil"] = UNTIL
     assert hl._recovery_confirmed(zone) is True
+
+
+# ------------------------------------------ no answer from a RAMSES ESP that answers (A2 N1)
+
+def test_no_answer_from_a_ramses_that_always_answers_is_a_refusal(hl, wire):
+    """Under Woad, a RAMSES ESP that stops between the running check and the action
+    gives back None without raising. 1.18.0 and later always answer, so None means
+    nothing was sent, and the room must not be recorded as set."""
+    wire.ramses.answer = None
+    zone = _zone()
+    assert hl.send_setpoint(zone, 19.0) is False
+    assert 7 not in hl._SENT
+    assert "no answer" in hl.last_refusal(zone)
+
+
+def test_no_answer_from_an_older_ramses_is_still_taken_as_sent(hl, wire):
+    """1.12.0 to 1.17.x answer nothing, and that has always meant sent."""
+    wire.ramses.pluginVersion = "1.17.2"
+    wire.ramses.answer = None
+    zone = _zone()
+    assert hl.send_setpoint(zone, 19.0) is True
+    assert hl._SENT[7][0] == 19.0
+    assert hl.last_refusal(zone) is None
+
+
+def test_no_answer_with_an_unreadable_version_is_taken_as_sent(hl, wire):
+    """An unknown version is not known to answer, so no answer stays a send."""
+    wire.ramses.pluginVersion = "next"
+    wire.ramses.answer = None
+    assert hl.send_setpoint(_zone(), 19.0) is True
+
+
+# ------------------------------------------ one warning per kind of exception (A2 N2)
+
+class _ZoneError(RuntimeError):
+    pass
+
+
+def test_an_exception_naming_each_zone_warns_once_not_once_per_room(hl, wire):
+    """The latch used to hold one reason text for all rooms. An exception whose text
+    named the zone alternated between rooms, so the warning came back for every room
+    at every cycle."""
+    cache = {}
+    for cycle in range(3):
+        for dev_id, room in ((7, "Bedroom 2"), (8, "Bedroom 3"), (9, "Office")):
+            wire.ramses.raises = _ZoneError(f"zone {dev_id} has no address")
+            hl.update_radiator_setpoint(_zone(dev_id), 19.0, 11, room, cache, {}, [], [])
+    warned = wire.said("not reaching Evohome")
+    assert len(warned) == 1
+    assert "_ZoneError" in warned[0] and "zone 7 has no address" in warned[0], \
+        "the first one is logged with its full text"
+
+
+def test_a_different_kind_of_exception_is_warned_about_again(hl, wire):
+    cache = {}
+    wire.ramses.raises = _ZoneError("zone 7 has no address")
+    hl.update_radiator_setpoint(_zone(7), 19.0, 11, "Bedroom 2", cache, {}, [], [])
+    wire.ramses.raises = KeyError("zone table")
+    hl.update_radiator_setpoint(_zone(8), 19.0, 11, "Bedroom 3", cache, {}, [], [])
+    warned = wire.said("not reaching Evohome")
+    assert len(warned) == 2 and "KeyError" in warned[1]
+
+
+def test_a_refusal_reply_still_latches_on_its_reason(hl, wire):
+    cache = {}
+    wire.ramses.answer = {"accepted": False, "reason": "the gateway is offline"}
+    for dev_id, room in ((7, "Bedroom 2"), (8, "Bedroom 3")):
+        hl.update_radiator_setpoint(_zone(dev_id), 19.0, 11, room, cache, {}, [], [])
+    wire.ramses.answer = {"accepted": False, "reason": "the setpoint is not a number"}
+    hl.update_radiator_setpoint(_zone(9), 19.0, 11, "Office", cache, {}, [], [])
+    warned = wire.said("not reaching Evohome")
+    assert len(warned) == 2 and "not a number" in warned[1]

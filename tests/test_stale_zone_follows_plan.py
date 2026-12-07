@@ -18,6 +18,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+import scratch_folders
 
 LONDON = ZoneInfo("Europe/London")
 STAMP  = "%Y-%m-%d %H:%M:%S"
@@ -88,7 +89,7 @@ def _warnings(rig):
 @pytest.fixture
 def monitor():
     import overheat_monitor as om
-    fd, path = tempfile.mkstemp(suffix=".json", dir=os.environ.get("TMPDIR"))
+    fd, path = tempfile.mkstemp(suffix=".json", dir=scratch_folders.scratch_dir())
     os.close(fd)
     yield om.OverheatMonitor(path, run_interval_mins=5)
     os.unlink(path)

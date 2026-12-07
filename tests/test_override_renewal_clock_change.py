@@ -17,6 +17,7 @@ from datetime import datetime
 import pytest
 
 from house_clock import LONDON
+import scratch_folders
 
 FMT = "%Y-%m-%d %H:%M"
 
@@ -61,7 +62,7 @@ def clock(hl, indigo_mod, monkeypatch):
     monkeypatch.setattr(hl.time, "time", lambda: rec.now)
     monkeypatch.setattr(indigo_mod, "server", types.SimpleNamespace(
         log=lambda msg, level=None, **k: rec.lines.append((msg, level)),
-        getInstallFolderPath=lambda: "/tmp/evohome-test",
+        getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
         getPlugin=lambda pid: rec.ramses))
     monkeypatch.setattr(indigo_mod, "thermostat", types.SimpleNamespace(
         setHeatSetpoint=lambda dev, value=None: None))

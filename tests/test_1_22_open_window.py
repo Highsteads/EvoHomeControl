@@ -123,6 +123,20 @@ class TestTheWindowWins(_Rooms):
         self.assertEqual(self.written, [(hl.DEV_UTILITY_ROOM_ID, hl.RADIATORS_OFF_TEMP)])
         self.assertEqual(msgs["Utility Room"], 3)
 
+    def test_a_window_and_an_outside_door_open_together_say_both(self):
+        """Message 4 ('a window and a door are open') could never be produced: the
+        branch that chose it ran only with no window open (review 07-12-2026, finding
+        132). The radiator goes down the same way."""
+        self._zone(dev_id=hl.DEV_UTILITY_ROOM_ID)
+        self._contact(hl.DEV_UTILITY_WINDOW_ID, True)
+        self._contact(DOOR_ID, True)
+        msgs = self._run(room="Utility Room", dev_id=hl.DEV_UTILITY_ROOM_ID,
+                         windows=(hl.DEV_UTILITY_WINDOW_ID,), doors=(DOOR_ID,))
+        self.assertEqual(self.written, [(hl.DEV_UTILITY_ROOM_ID, hl.RADIATORS_OFF_TEMP)])
+        self.assertEqual(msgs["Utility Room"], 4)
+        self.assertIn("Door+Window open", hl.get_log_message(
+            4, "Utility Room", 20.0, hl.RADIATORS_OFF_TEMP, 19.0, None, None))
+
 
 class TestRoomRules(_Rooms):
 

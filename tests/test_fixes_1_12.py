@@ -13,12 +13,12 @@
 import json
 import os
 import sys
-import tempfile
 import time
 import types
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -37,7 +37,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:
@@ -115,7 +115,7 @@ class TestOverheatStateAcrossTheSummer(unittest.TestCase):
 # ===========================================================================
 
     def setUp(self):
-        self.dir  = tempfile.mkdtemp()
+        self.dir  = scratch_folders.scratch_dir()
         self.path = os.path.join(self.dir, "overheat_history.json")
 
     def _write(self, history, age_secs=0):
@@ -173,7 +173,7 @@ class TestOutdoorReadingAge(unittest.TestCase):
 
     def setUp(self):
         self._saved = dict(_indigo.devices)
-        self.w = wx.WeatherData(api_key="", cache_path=os.path.join(tempfile.mkdtemp(), "c.json"),
+        self.w = wx.WeatherData(api_key="", cache_path=os.path.join(scratch_folders.scratch_dir(), "c.json"),
                                 bypass_temp=6.0, ecowitt_dev_id=self.DEV_ID)
         self.w.current     = {"temp": 9.5}
         self.w.last_update = datetime.now()

@@ -9,7 +9,8 @@
 # ---------------------------------------------------------------------------
 # 24-HOUR TEMPERATURE SCHEDULES
 # ---------------------------------------------------------------------------
-# Each array has 24 entries — one target temperature (°C) per hour of the day.
+# Each array has 24 entries, one target temperature (degrees C) per hour of the day.
+# tests/test_schedule_plans.py checks that every plan has 24 numbers.
 # Index 0 = midnight, index 23 = 11pm.
 # 17-Oct-2026: six morning room plans reduced by 1 degree until noon.
 # Dining Room starts at 6am; Bathroom, Bedroom 2, Hall Bedroom and both
@@ -32,8 +33,9 @@ Bedroom_3         = [14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14
 Bedroom_3_Guest   = [14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14]
 
 # En Suite: background floor heating means TRV contribution is modest.
-# Morning period (06:00-09:59) is overridden to 20°C by en_suite_special_rules()
-# when the morning schedule is active and the window is closed.
+# Morning period (06:00-09:59) is overridden to 22 degrees
+# (heating_logic.EN_SUITE_MORNING_TEMP) by en_suite_special_rules() while the morning
+# schedule runs and the window is shut.
 En_Suite          = [18,18,18,19,19,19,19,20,20,20,18,18,18,18,18,18,18,18,18,18,20,20,18,18]
 
 Conservatory      = [12,12,12,12,12,12,19,19,19,19,19,20,20,20,20,20,19,18,18,12,12,12,12,12]
@@ -59,18 +61,18 @@ Utility_Room      = [14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14,14
 MAX_TEMP_LIMITS = {
     "Bedroom 1":    16,
     "Bedroom 2":    16,
-    "Bedroom 3":    14,  # Fixed at 14°C — server room, no heating needed
+    "Bedroom 3":    14,  # Fixed at 14 degrees: server room, no heating needed
     "Utility Room": 16,
 }
 
 MAX_TEMP_LIMITS_GUEST = {
     "Bedroom 1": 18,
     "Bedroom 2": 18,
-    "Bedroom 3": 14,  # Fixed at 14°C even in guest mode — server room
+    "Bedroom 3": 14,  # Fixed at 14 degrees even in guest mode: server room
 }
 
 # ---------------------------------------------------------------------------
-# BOOST AMOUNTS (°C added to scheduled setpoint when boost mode is active)
+# BOOST TARGETS (the temperature a boosted room is held at)
 # ---------------------------------------------------------------------------
 # A fixed setpoint, not an offset from the schedule (CliveS, 24-10-2026).
 # Rooms NOT listed here receive NO boost.

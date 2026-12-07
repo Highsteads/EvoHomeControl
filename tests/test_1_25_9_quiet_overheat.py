@@ -9,9 +9,9 @@
 
 import os
 import sys
-import tempfile
 import types
 import unittest
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -30,7 +30,7 @@ START = 1_765_000_000.0
 
 class TestQuietOverheat(unittest.TestCase):
     def setUp(self):
-        self.mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         self.sent = []
         self.events = []
         self.mon._send_pushover = lambda t, m, priority=0: self.sent.append(t) or True

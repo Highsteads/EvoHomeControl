@@ -564,6 +564,10 @@ class OverheatMonitor:
             room_data["overheat_since"]     = None
             room_data["judged_secs"]        = 0.0
             room_data["judged_at"]          = None
+            # stable_since is saved with the history and counts time the plugin was
+            # stopped, so a spell that was settled before a restart can reach its
+            # all-clear at the first check after it (audit of batch A2, N4). Harmless:
+            # the room is under its line again by then.
             stable_since = room_data.get("stable_since")
             if not _number(stable_since) or stable_since > now:
                 room_data["stable_since"] = stable_since = now

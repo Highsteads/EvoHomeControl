@@ -9,7 +9,7 @@ These are under **Plugins → EvoHome Heating Controller**, in this order.
 
 | Menu item | What it does |
 |---|---|
-| **Start Timed Boost (1 hour)** | Adds two degrees to the Dining Room, Hall Kitchen, Living Room Door and Living Room Front for an hour. Refused during the summer shut-off. |
+| **Start Timed Boost (1 hour)** | Sets the Conservatory (while its sliding door is open), Dining Room, Hall Kitchen, Living Room Door and Living Room Front to 22 degrees for an hour. Refused during the summer shut-off. |
 | **Start Timed Boost (2 hours)** | The same, for two hours. |
 | **Cancel Timed Boost** | Ends a running timed boost and sets all radiators to 12 degrees until each room's next scheduled temperature change. An open window, away mode, the Boost variable, a new timed boost and a temperature set by hand after the cancel all beat that hold. With no timed boost running it changes nothing. |
 | **Start En Suite Drying Run (30 minute test)** | Starts a half-hour drying run now, whatever the time, the season or the weather, so you can see it work. |
@@ -24,6 +24,6 @@ These are under **Plugins → EvoHome Heating Controller**, in this order.
 | **Check Evohome Timetable Against the Plans** | Compares the timetable stored on the Evohome controller with this plugin's plans for every room, and writes the result to the Event Log. The plugin also does this every morning at 4am. Needs RAMSES ESP 1.13.0 or later. |
 | **Show Overheat Monitor Status** | Lists each room whose radiator is turned down, for how long, whether it is still warming below its target or above it from the radiator or the sun, and whether an alert was sent. |
 | **Show Timed Boost Status** | Says whether a timed boost is running, and if so when it ends and which rooms it covers. |
-| **Toggle Debug Logging** | Turns on or off the extra line the plugin writes to the Event Log at the end of every heating check. It is the same as the **Enable debug logging** setting. |
+| **Toggle Debug Logging** | Turns on or off the extra line the plugin writes to the Event Log at the end of every heating check. It is the same as the **Enable debug logging** setting, and the choice is saved straight away. |
 | **Toggle Timestamps in Log (on/off)** | Switches the time on or off at the start of every line this plugin writes to the Event Log. The plugin's own daily log keeps the times either way. It stays as you leave it. |
 | **Show Plugin Info** | Writes the plugin's version and details of your Mac and Indigo to the Event Log, followed by the heating status. Useful to include if you ask for help on the Indigo forum. |

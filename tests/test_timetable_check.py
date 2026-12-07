@@ -17,6 +17,7 @@ import types
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -30,7 +31,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:
@@ -198,12 +199,16 @@ class TestDailyCheck(unittest.TestCase):
         self.assertEqual(log.call_args.kwargs.get("level"), "WARNING")
         self.assertEqual(self.pushes, [])
 
-    def test_without_ramses_1_13_it_says_so_only_when_asked(self):
+    def test_without_ramses_1_13_it_says_so_once_a_day_and_when_asked(self):
+        # The daily check used to say nothing at all, every day, for good (review
+        # 07-12-2026, finding 52); it now says so once a day.
         for dev_id, _room, _h in plugin_mod._room_plans():
             del _indigo.devices[dev_id].states["timetableData"]
         with mock.patch(_PLUGIN + "._log") as log:
             self.p._check_timetable(self.NOW)
-            log.assert_not_called()
+            self.p._check_timetable(self.NOW + timedelta(hours=1))
+            self.assertEqual(log.call_count, 1)
+            self.assertEqual(log.call_args.kwargs.get("level"), "WARNING")
             self.p._check_timetable(self.NOW, manual=True)
         self.assertIn("RAMSES ESP 1.13.0", log.call_args.args[0])
 

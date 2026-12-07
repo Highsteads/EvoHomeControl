@@ -10,11 +10,11 @@
 # Version:     1.0
 
 import os
-import tempfile
 import unittest
 
 from test_en_suite_drying import hl
 import overheat_monitor as om
+import scratch_folders
 
 ROOM   = "Dining Room"
 TARGET = 20.0
@@ -26,7 +26,7 @@ class TestTheGentleRule(unittest.TestCase):
     measured from the first reading over the line, not counted in checks."""
 
     def setUp(self):
-        self.mon  = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon  = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         self.when = START
 
     def _check(self, temp, room=ROOM, target=TARGET):

@@ -16,6 +16,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+import scratch_folders
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -33,9 +34,11 @@ class _Ramses:
         return self.enabled
 
     def executeAction(self, action_id, deviceId=0, props=None, **kw):
+        """RAMSES ESP 1.18.0 and later always answer; an older one answers nothing."""
         if self.raises:
             raise self.raises
         self.calls.append((action_id, deviceId, dict(props or {})))
+        return {"accepted": True, "reason": ""}
 
 
 @pytest.fixture
@@ -44,7 +47,7 @@ def wire(indigo_mod, monkeypatch):
     rec = types.SimpleNamespace(ramses=_Ramses(), permanent=[], lines=[])
     monkeypatch.setattr(indigo_mod, "server", types.SimpleNamespace(
         log=lambda msg, level=None, **k: rec.lines.append((msg, level)),
-        getInstallFolderPath=lambda: "/tmp/evohome-test",
+        getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
         getPlugin=lambda pid: rec.ramses))
     monkeypatch.setattr(indigo_mod, "thermostat", types.SimpleNamespace(
         setHeatSetpoint=lambda dev, value=None: rec.permanent.append((dev.id, value))))

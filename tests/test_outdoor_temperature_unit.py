@@ -10,13 +10,13 @@
 # Version:     1.0
 
 import os
-import tempfile
 import types
 from datetime import datetime
 
 import pytest
 
 import weather as wx
+import scratch_folders
 
 DEV_ID    = 4321
 INDOOR_ID = 4322
@@ -35,11 +35,11 @@ def rig(indigo_mod, monkeypatch):
     rec = types.SimpleNamespace(lines=[])
     monkeypatch.setattr(indigo_mod, "server", types.SimpleNamespace(
         log=lambda msg, level=None, **k: rec.lines.append((msg, level)),
-        getInstallFolderPath=lambda: "/tmp/evohome-test",
+        getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
         getPlugin=lambda pid: None))
     monkeypatch.setattr(indigo_mod, "devices", {})
     rec.devices = indigo_mod.devices
-    rec.weather = wx.WeatherData(api_key="", cache_path=os.path.join(tempfile.mkdtemp(), "c.json"),
+    rec.weather = wx.WeatherData(api_key="", cache_path=os.path.join(scratch_folders.scratch_dir(), "c.json"),
                                  bypass_temp=6.0, ecowitt_dev_id=DEV_ID)
     return rec
 
@@ -87,9 +87,11 @@ def test_a_unit_it_cannot_read_falls_to_the_fallback_figure(rig):
     _outdoor(rig, 280.0, unit="K")
     assert rig.weather.get_outdoor_temp() == 6.0
     assert rig.weather.get_measured_outdoor_temp() is None
-    warned = _warnings(rig, "Ecowitt")
+    warned = _warnings(rig, "Ecowitt outdoor sensor")
     assert len(warned) == 1 and "'K'" in warned[0]
     assert all(ord(ch) < 128 for ch in warned[0])
+    # The move onto the fallback is said too (review 07-12-2026, finding 48).
+    assert len(_warnings(rig, "fallback of 6 degrees until a reading comes back")) == 1
 
 
 def test_a_fault_that_clears_and_comes_back_is_warned_about_again(rig):

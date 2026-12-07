@@ -23,6 +23,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -36,7 +37,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:
@@ -159,7 +160,7 @@ class TestOverheatAlertDelivery(unittest.TestCase):
 # ===========================================================================
 
     def setUp(self):
-        fd, self.path = tempfile.mkstemp(suffix=".json")
+        fd, self.path = tempfile.mkstemp(suffix=".json", dir=scratch_folders.scratch_dir())
         os.close(fd)
         self.m = om.OverheatMonitor(self.path, run_interval_mins=5)
         self.m.email_address = "someone@example.com"
@@ -252,7 +253,7 @@ class TestStateSaves(unittest.TestCase):
     def test_a_write_inside_another_write_leaves_valid_json(self):
         """The interleaving, made deterministic: a second writer runs while the
         first is half way through its dump."""
-        d = tempfile.mkdtemp()
+        d = scratch_folders.scratch_dir()
         path = os.path.join(d, "plugin_state.json")
         real_dump = json.dump
         nested = {"done": False}
@@ -273,7 +274,7 @@ class TestStateSaves(unittest.TestCase):
         self.assertEqual([n for n in os.listdir(d) if n.endswith(".tmp")], [])
 
     def test_a_rewrite_keeps_the_files_mode(self):
-        d = tempfile.mkdtemp()
+        d = scratch_folders.scratch_dir()
         path = os.path.join(d, "plugin_state.json")
         plugin_mod._atomic_write_json(path, {"a": 1})
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o644, "a new file is 0644")
@@ -283,7 +284,7 @@ class TestStateSaves(unittest.TestCase):
 
     def test_saves_from_two_threads_take_turns(self):
         p = plugin_mod.Plugin.__new__(plugin_mod.Plugin)
-        p.data_dir = tempfile.mkdtemp()
+        p.data_dir = scratch_folders.scratch_dir()
         p.store = {"timed_boost_active": False, "en_suite_morning_active": False}
         inside, release, order = threading.Event(), threading.Event(), []
         real = p._save_state_locked

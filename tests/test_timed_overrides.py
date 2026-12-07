@@ -15,6 +15,7 @@ import sys
 import types
 import unittest
 from datetime import timedelta
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -28,7 +29,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:
@@ -103,7 +104,7 @@ class _Base(unittest.TestCase):
             setHeatSetpoint=lambda dev, value=None: self.permanent.append((dev.id, value)))
         self.ramses = FakeRamses()
         server = types.SimpleNamespace(log=lambda *a, **k: None,
-                                       getInstallFolderPath=lambda: "/tmp/evohome-test",
+                                       getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
                                        getPlugin=lambda pid: self.ramses)
         _indigo.server = server
         hl._OVERRIDE_WARNED.clear()

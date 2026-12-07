@@ -7,6 +7,26 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.5 - 7 December 2026
+
+Heating deep review, batch A3: the weather report, the En Suite floor and drying, the timetable check, the settings dialog, what survives a restart, and the notes from the audits of the first two batches.
+
+- A room set at 12 degrees or below that is still above its target is logged as above target again, with nothing lower to set, and the overheat monitor watches it again. 1.35.4 called such a room heating.
+- A setting that Evohome lowers to the room's own limit just after the plugin sends it is no longer taken as a change by hand, so the room keeps following its plan.
+- The plugin keeps its record of recent settings across a restart, and a person's timed setting is held as theirs even when the plugin sent the same temperature, because the kind of setting and its end time are checked as well.
+- No answer from RAMSES ESP to a timed setting now counts as a refusal, not as a setting sent, and an error raised while sending is warned about once per kind of error rather than once per room at every check.
+- When every radiator setting has been refused for two hours, a Pushover (and an email to the overheat alert address, if one is set) says so, with one quiet all-clear when settings get through again. A restart repeats neither.
+- A running Timed Boost comes back after a restart, and one that ran out while the plugin was stopped does not.
+- If the En Suite floor thermostat does not take an Off in the heating season, the plugin sends it again, at most every ten minutes and up to six times, then warns once.
+- The En Suite floor's second chance at heat no longer waits on the radiator's own hand-hold or stale checks.
+- A drying run restored after a restart keeps the temperature it started with.
+- The En Suite sensor counts as silent from its own last report, so the bridge's health reports no longer make a stopped sensor look fresh.
+- The hourly weather section names the source it used and leaves out OpenWeatherMap conditions over three hours old. The log says once when the house falls back to the set temperature and once when it stops, and reports a missing key or a failed fetch once instead of every cycle. The all-time high and low never take the fallback.
+- The timetable check logs each difference once a day, does not push it again when a silent room comes back unchanged, and says once a day when no radiator has a timetable.
+- Save in the Configure dialog refuses junk or a blank in a number box, a negative hand hold and an Ecowitt number no device has, and names the box. The debug menu toggle now saves its choice.
+- When a window and an outside door are open in the same room, the log says both.
+- Log, Pushover and email text is plain ASCII, the En Suite morning lines give the real hours, and the Configure dialog says the summer hold runs until the day heating returns.
+
 ## 1.35.4 - 7 December 2026
 
 Heating deep review, batch A2: the weather, the setting path, the clock change, the overheat rules and what survives a restart.

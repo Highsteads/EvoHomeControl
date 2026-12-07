@@ -12,13 +12,13 @@
 import json
 import time
 import os
-import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta
 
 from test_timed_overrides import FakeZone, _Base, _indigo, hl, plugin_mod
 from house_clock import house_epoch, house_now
+import scratch_folders
 
 _STAMP = "%Y-%m-%d %H:%M:%S"
 PLAN = [16] * 7 + [20] * 15 + [16] * 2
@@ -210,7 +210,7 @@ class TestTheRecord(_Base):
 
     def test_the_plugin_saves_and_reloads_it_with_the_setpoint_cache(self):
         p = plugin_mod.Plugin.__new__(plugin_mod.Plugin)
-        p.data_dir = tempfile.mkdtemp()
+        p.data_dir = scratch_folders.scratch_dir()
         p.store = {"last_setpoints": {}, "last_messages": {}}
         hl.note_sent(FakeZone(dev_id=11), 8.0, when=datetime(2026, 10, 9, 7, 47, 18))
         p._save_setpoint_cache()

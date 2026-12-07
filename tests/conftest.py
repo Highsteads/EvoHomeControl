@@ -19,6 +19,7 @@ import sys
 import types
 
 import pytest
+import scratch_folders
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _BUNDLES  = sorted(glob.glob(os.path.join(REPO_ROOT, "*.indigoPlugin")))
@@ -38,7 +39,7 @@ class _FakeServer:
         self.lines.append((message, level))
 
     def getInstallFolderPath(self):
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
     def getPlugin(self, plugin_id):
         """Every plugin asked about is installed and enabled - the normal state, and what
@@ -93,10 +94,33 @@ def _fresh_heating_records():
     hl_mod = sys.modules.get("heating_logic")
     if hl_mod is not None:
         for name in ("_SENT_RECENT", "_SEEN_SETTING", "_CONTACT_UNKNOWN_ANNOUNCED",
-                     "_LAST_KIND", "_VERSION_WARNED"):
+                     "_LAST_KIND", "_VERSION_WARNED", "_REFUSAL_KEYS", "_CLAMPED",
+                     "_CLAMP_ANNOUNCED"):
             record = getattr(hl_mod, name, None)
             if isinstance(record, dict):
                 record.clear()
+        spell = getattr(hl_mod, "_REFUSAL_SPELL", None)
+        if isinstance(spell, dict):
+            spell.update({"since": None, "reason": None})
+        floor = getattr(hl_mod, "_FLOOR", None)
+        if isinstance(floor, dict):
+            floor.update({"off_wanted": None, "off_tries": 0})
+    yield
+
+
+# A path in the run's scratch folder where no file is ever written.
+_NO_OLD_CACHE = scratch_folders.scratch_path("Radiator_setpoint_cache.json", "old-cache-")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_old_cache(monkeypatch):
+    """plugin.py copies the old Python Script's setpoint cache from the live Python
+    Scripts folder when its own is missing. Pointed at a scratch path that does not exist
+    for every test, so no test that loads the plugin's state can copy the real file in
+    (review 07-12-2026, finding 153: no test reads or writes a live path)."""
+    plugin = sys.modules.get("plugin")
+    if plugin is not None and hasattr(plugin, "_OLD_SETPOINT_CACHE"):
+        monkeypatch.setattr(plugin, "_OLD_SETPOINT_CACHE", _NO_OLD_CACHE)
     yield
 
 
@@ -110,18 +134,21 @@ def hl():
     """heating_logic, with its module-level send records cleared before and after."""
     import heating_logic
     for d in (heating_logic._SENT, heating_logic._REFUSED, heating_logic._OVERRIDE_WARNED,
-              heating_logic._REFUSAL_ANNOUNCED):
+              heating_logic._REFUSAL_ANNOUNCED, heating_logic._REFUSAL_KEYS):
         d.clear()
     heating_logic.set_hand_hold_minutes(heating_logic.HAND_HOLD_DEFAULT_MINS)
     yield heating_logic
     heating_logic.set_override_minutes(0)
     heating_logic.set_hand_hold_minutes(heating_logic.HAND_HOLD_DEFAULT_MINS)
     for d in (heating_logic._SENT, heating_logic._REFUSED, heating_logic._OVERRIDE_WARNED,
-              heating_logic._REFUSAL_ANNOUNCED):
+              heating_logic._REFUSAL_ANNOUNCED, heating_logic._REFUSAL_KEYS):
         d.clear()
 
 
 @pytest.fixture
-def plugin_mod():
+def plugin_mod(monkeypatch):
+    """plugin.py, with the old Python Script's setpoint cache pointed at a scratch path
+    that does not exist (see _no_live_old_cache)."""
     import plugin
+    monkeypatch.setattr(plugin, "_OLD_SETPOINT_CACHE", _NO_OLD_CACHE)
     return plugin

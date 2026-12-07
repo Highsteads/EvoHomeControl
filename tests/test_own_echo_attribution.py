@@ -102,7 +102,7 @@ def test_the_same_temperature_set_for_good_through_indigo_is_a_persons(hl, zone,
 def test_only_six_sends_are_remembered(hl, zone, T):
     for i, value in enumerate((15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0)):
         _sent(hl, zone, value, T - 700 + i * 60)
-    assert [v for v, _, _ in hl._SENT_RECENT[zone.id]] == [16.0, 17.0, 18.0, 19.0, 20.0, 21.0]
+    assert [r[0] for r in hl._SENT_RECENT[zone.id]] == [16.0, 17.0, 18.0, 19.0, 20.0, 21.0]
 
 
 # ---------------------------------------------------------------------------

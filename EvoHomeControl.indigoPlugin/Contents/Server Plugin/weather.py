@@ -132,7 +132,15 @@ class WeatherData:
         # The unit problem last warned about, so it is said once, not every cycle.
         self._ecowitt_unit_problem = None
         # Where get_outdoor_temp() last took its figure: "ecowitt", "owm" or "fallback".
+        # A move onto the fallback, and back off it, is said once each (finding 48).
         self.outdoor_source = None
+        # The OpenWeatherMap problem and the cache problem last logged, so a missing key,
+        # a failed fetch or an unreadable cache is said once and again only when it
+        # changes (review 07-12-2026, finding 53). Each used to be logged at every
+        # heating check: about 288 warnings a day with no key, and 12 errors an hour
+        # while OpenWeatherMap was down.
+        self._fetch_problem = None
+        self._cache_problem = None
 
     def _rebuild_url(self):
         """(Re)build the OWM One Call URL from the current key + coordinates."""
@@ -182,28 +190,25 @@ class WeatherData:
             if os.path.exists(self.cache_path):
                 with open(self.cache_path, 'r', encoding='utf-8') as f:
                     cached = json.load(f)
-                age_secs = now_ts - cached.get('fetched_at', 0)
+                age_secs = now_ts - float(cached.get('fetched_at', 0))
                 if age_secs < self.ttl:
                     data = cached.get('data', {})
-                    if isinstance(data.get('current'), dict):
-                        self.current     = data['current']
-                        self.minutely    = data.get('minutely', [])
-                        self.hourly      = data.get('hourly', [])
-                        self.daily       = data.get('daily', [])
-                        self.last_update = datetime.datetime.now()
-                        return True  # cache hit — no log to avoid file write noise
-        except (OSError, ValueError, KeyError) as e:
-            _slog(
-                f"[Weather] Cache read error (will fetch fresh): {e}",
-                level="WARNING"
-            )
+                    if isinstance(data, dict) and isinstance(data.get('current'), dict):
+                        self._take(data)
+                        self._cache_problem = None
+                        return True  # cache hit - no log to avoid file write noise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            # A cache that is not laid out as this module writes it is a cache miss.
+            problem = type(e).__name__
+            if problem != self._cache_problem:
+                self._cache_problem = problem
+                _slog(f"[Weather] The weather cache could not be read ({e}), so the "
+                      f"weather is fetched afresh. This is not repeated unless the "
+                      f"problem changes.", level="WARNING")
 
         # --- Cache miss or stale: fetch from OWM ---
         if not self.api_key:
-            _slog(
-                "[Weather] No OWM API key configured — cannot fetch weather",
-                level="WARNING"
-            )
+            self.note_key()
             return False
 
         try:
@@ -212,18 +217,16 @@ class WeatherData:
             response.raise_for_status()
             data = response.json()
 
-            if not isinstance(data.get('current'), dict):
-                _slog(
-                    "[Weather] Missing 'current' in OWM response",
-                    level="ERROR"
-                )
+            if not isinstance(data, dict) or not isinstance(data.get('current'), dict):
+                self._note_fetch_problem(
+                    "no current",
+                    "OpenWeatherMap's reply held no current conditions, so it was not "
+                    "used. It is asked again at each heating check, and this is not "
+                    "repeated unless the problem changes.", "ERROR")
                 return False
 
-            self.current     = data['current']
-            self.minutely    = data.get('minutely', [])
-            self.hourly      = data.get('hourly', [])
-            self.daily       = data.get('daily', [])
-            self.last_update = datetime.datetime.now()
+            self._take(data)
+            self._note_fetch_ok()
 
             # Write cache atomically (temp file + os.replace) so a crash mid-write
             # cannot leave a truncated cache that the reader then trusts.
@@ -244,6 +247,7 @@ class WeatherData:
                 except OSError:
                     os.chmod(tmp, 0o644)
                 os.replace(tmp, self.cache_path)
+                self._cache_problem = None
             except OSError as e:
                 _slog(
                     f"[Weather] Cache write error (data still usable): {e}",
@@ -254,15 +258,57 @@ class WeatherData:
 
         except Exception as e:
             # requests exception text can echo the full request URL, which carries
-            # the OWM API key as ?appid=<key> — redact it before it reaches the log.
+            # the OWM API key as ?appid=<key> - redact it before it reaches the log.
             msg = str(e)
             if self.api_key:
                 msg = msg.replace(self.api_key, "***")
-            _slog(
-                f"[Weather] Error fetching from OWM: {msg}",
-                level="ERROR"
-            )
+            # Keyed on the kind of failure, not its text: a connection error's text
+            # carries a new object address every time.
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            key = type(e).__name__ + (f" {status}" if status is not None else "")
+            self._note_fetch_problem(
+                key,
+                f"Fetching the weather from OpenWeatherMap failed: {msg}. It is tried "
+                f"again at each heating check, and this is not repeated unless the "
+                f"problem changes.", "ERROR")
             return False
+
+    def _take(self, data):
+        """Keep a One Call reply whose 'current' is a dict. The forecast lists are kept
+        only when they are lists, so a reply that breaks OpenWeatherMap's documented
+        layout cannot stop the snow check (review 07-12-2026, finding 45)."""
+        self.current     = data['current']
+        self.minutely    = _list_or_empty(data.get('minutely'))
+        self.hourly      = _list_or_empty(data.get('hourly'))
+        self.daily       = _list_or_empty(data.get('daily'))
+        self.last_update = datetime.datetime.now()
+
+    def note_key(self):
+        """Say once that there is no OpenWeatherMap API key, and nothing while there is
+        one. Called at startup, after a Configure save and by update(), so the warning
+        is given once whichever comes first, and again after a key is set and removed."""
+        if self.api_key:
+            if self._fetch_problem == "no key":
+                self._fetch_problem = None
+            return
+        self._note_fetch_problem(
+            "no key",
+            "There is no OpenWeatherMap API key, so no weather is fetched from it. Set "
+            "OWM_API_KEY in IndigoSecrets.py, or the OWM API key box in Configure.",
+            "WARNING")
+
+    def _note_fetch_problem(self, key, message, level):
+        """Log an OpenWeatherMap problem once, and again only when it changes."""
+        if key == self._fetch_problem:
+            return
+        self._fetch_problem = key
+        _slog(f"[Weather] {message}", level=level)
+
+    def _note_fetch_ok(self):
+        """Say once that fetches work again after a problem was logged."""
+        if self._fetch_problem is not None:
+            self._fetch_problem = None
+            _slog("[Weather] The weather is being fetched from OpenWeatherMap again.")
 
     def get_current(self, key, default=None):
         """Return a value from the current conditions dict."""
@@ -288,7 +334,7 @@ class WeatherData:
         # --- Primary: Ecowitt (when bypass=False and device configured) ---
         ecowitt = self._ecowitt_temp()
         if ecowitt is not None:
-            self.outdoor_source = "ecowitt"
+            self._set_source("ecowitt")
             return ecowitt
 
         # --- Secondary: OWM, if it is recent. self.current is never cleared, so a
@@ -297,14 +343,40 @@ class WeatherData:
         if owm_temp is not None:
             try:
                 value = float(owm_temp)
-                self.outdoor_source = "owm"
+                self._set_source("owm")
                 return value
             except (ValueError, TypeError):
                 pass
 
         # --- Last resort ---
-        self.outdoor_source = "fallback"
+        self._set_source("fallback")
         return self.bypass_temp
+
+    def _set_source(self, source):
+        """Record where the outdoor temperature came from. A move onto the configured
+        fallback is said once as a warning, and a move back to a real reading once
+        (review 07-12-2026, finding 48): nothing used to say that the house was running
+        on the fallback, and the hourly lines that name the source reach the event log
+        only when the hourly dump is switched on."""
+        was = self.outdoor_source
+        self.outdoor_source = source
+        if source == was:
+            return
+        if source == "fallback":
+            _slog(f"[Weather] There is no outdoor temperature from the Ecowitt sensor or "
+                  f"OpenWeatherMap, so the heating works from the fallback of "
+                  f"{self.bypass_temp:g} degrees until a reading comes back.",
+                  level="WARNING")
+        elif was == "fallback":
+            name = "the Ecowitt sensor" if source == "ecowitt" else "OpenWeatherMap"
+            _slog(f"[Weather] The outdoor temperature comes from {name} again, so the "
+                  f"fallback of {self.bypass_temp:g} degrees is no longer used.")
+
+    def owm_age_secs(self):
+        """Seconds since the OpenWeatherMap data in memory was loaded, or infinity when
+        none has been. For the hourly log, which must not show old conditions as
+        current (finding 49)."""
+        return self._owm_age_secs()
 
     def _owm_age_secs(self):
         """Seconds since the OWM data in memory was loaded, or infinity if never."""
@@ -350,8 +422,8 @@ class WeatherData:
             if online and temp is not None and age is not None and age > ECOWITT_MAX_AGE_SECS:
                 self._warn_ecowitt(
                     "stale",
-                    f"Ecowitt outdoor reading has not changed for {age / 60:.0f} minutes"
-                    f" — falling back to OWM"
+                    f"The Ecowitt outdoor reading has not changed for {age / 60:.0f} "
+                    f"minutes, so it is not used until it does."
                 )
                 return None
             if online and temp is not None:
@@ -362,17 +434,17 @@ class WeatherData:
             if not online:
                 self._warn_ecowitt(
                     "offline",
-                    "Ecowitt device offline — falling back to OWM"
+                    "The Ecowitt outdoor sensor is offline, so its reading is not used."
                 )
             else:
                 self._warn_ecowitt(
                     "no_temp",
-                    "Ecowitt online but temperature state missing — falling back to OWM"
+                    "The Ecowitt outdoor sensor has no temperature, so it is not used."
                 )
         except (KeyError, ValueError, TypeError) as e:
             self._warn_ecowitt(
                 "read_error",
-                f"Ecowitt read error ({e}) — falling back to OWM"
+                f"The Ecowitt outdoor sensor could not be read ({e}), so it is not used."
             )
         return None
 
@@ -458,30 +530,50 @@ class WeatherData:
         now_ts  = time.time() if now_ts is None else now_ts
         horizon = now_ts + hours * 3600
         results = []
-        for entry in self.hourly or []:
+        for entry in _list_or_empty(self.hourly):
+            # An hour not laid out as One Call 3.0 documents it is skipped, so one bad
+            # entry cannot stop the heating cycle (review 07-12-2026, finding 45).
             try:
-                hour_ts = int(entry.get("dt", 0))
-            except (TypeError, ValueError):
+                hour = _snow_hour(entry, now_ts, horizon)
+            except (TypeError, ValueError, AttributeError, KeyError, IndexError,
+                    OverflowError, OSError):
                 continue
-            # OWM stamps each hour with its START, so the current hour is the one
-            # whose start is less than an hour ago.
-            if hour_ts <= 0 or hour_ts + 3600 <= now_ts or hour_ts >= horizon:
-                continue
-            code = ((entry.get("weather") or [{}])[0]).get("id", 0)
-            if code in _SNOW_CODES:
-                mm   = float((entry.get("snow") or {}).get("1h", 0.0))
-                desc = ((entry.get("weather") or [{}])[0]).get("description", "snow").title()
-                try:
-                    time_str = datetime.datetime.fromtimestamp(hour_ts).strftime("%H:%M")
-                except Exception:
-                    time_str = "??"
-                results.append({
-                    "hour_offset": max(0, int((hour_ts - now_ts) // 3600)),
-                    "time_str":    time_str,
-                    "mm":          mm,
-                    "description": desc,
-                })
+            if hour is not None:
+                results.append(hour)
         return results
+
+
+def _list_or_empty(value):
+    """value when it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def _snow_hour(entry, now_ts, horizon):
+    """One hourly forecast entry as a snow hour (see get_snow_forecast), or None when
+    it is not inside the window or forecasts no snow. Raises on an entry that is not
+    laid out as OpenWeatherMap documents it."""
+    hour_ts = int(entry.get("dt", 0))
+    # OWM stamps each hour with its START, so the current hour is the one whose start
+    # is less than an hour ago.
+    if hour_ts <= 0 or hour_ts + 3600 <= now_ts or hour_ts >= horizon:
+        return None
+    first = (entry.get("weather") or [{}])[0]
+    if first.get("id", 0) not in _SNOW_CODES:
+        return None
+    # The weather code decides that it snows. An amount that cannot be read counts as
+    # none given, so the hour still counts.
+    try:
+        mm = float((entry.get("snow") or {}).get("1h", 0.0))
+    except (TypeError, ValueError, AttributeError):
+        mm = 0.0
+    if mm != mm or mm < 0.0:
+        mm = 0.0
+    return {
+        "hour_offset": max(0, int((hour_ts - now_ts) // 3600)),
+        "time_str":    datetime.datetime.fromtimestamp(hour_ts).strftime("%H:%M"),
+        "mm":          mm,
+        "description": str(first.get("description", "snow")).title(),
+    }
 
 
 def _local_age_secs(seen, now_epoch):

@@ -19,6 +19,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -32,7 +33,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:

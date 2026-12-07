@@ -13,7 +13,6 @@
 
 import json
 import os
-import tempfile
 import time
 import types
 import unittest
@@ -27,6 +26,7 @@ from test_timetable_check import REAL, _PLUGIN, as_written
 
 import overheat_monitor as om
 import weather
+import scratch_folders
 
 LONDON = ZoneInfo("Europe/London")
 
@@ -199,7 +199,7 @@ class TestOverheatAlerts(unittest.TestCase):
 # ===========================================================================
 
     def setUp(self):
-        self.mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         self.pushes = []
         self.mon._send_pushover = lambda t, m, priority=0: self.pushes.append((t, m, priority)) or True
         self.mon._send_email = lambda t, m: False

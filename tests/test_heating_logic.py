@@ -12,6 +12,7 @@ import sys
 import types
 import unittest
 from unittest import mock
+import scratch_folders
 
 
 # ---------------------------------------------------------------------------
@@ -36,8 +37,7 @@ def _scratch(name):
     if _SCRATCH_DIR is None:
         import atexit
         import shutil
-        import tempfile
-        _SCRATCH_DIR = tempfile.mkdtemp(prefix="evohome-test-")
+        _SCRATCH_DIR = scratch_folders.scratch_dir(prefix="evohome-test-")
         atexit.register(shutil.rmtree, _SCRATCH_DIR, ignore_errors=True)
     import os as _os_scratch
     return _os_scratch.path.join(_SCRATCH_DIR, name)
@@ -335,9 +335,8 @@ class TestOverheatAtomicSave(unittest.TestCase):
     def test_save_history_roundtrip_no_tmp(self):
         import os
         import json
-        import tempfile
         import overheat_monitor as om
-        d = tempfile.mkdtemp()
+        d = scratch_folders.scratch_dir()
         path = os.path.join(d, "sub", "overheat_history.json")   # makedirs must create 'sub'
         m = om.OverheatMonitor(path, run_interval_mins=5)
         m.history = {"Bathroom": {"consecutive_cycles": 3, "max_overheat": 5.5}}

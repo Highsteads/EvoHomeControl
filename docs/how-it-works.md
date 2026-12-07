@@ -21,21 +21,25 @@ Morning targets are one degree lower for the Bathroom, Bedroom 2, Hall Bedroom a
 
 You can still change a room the ordinary Evohome way, at the controller, on a radiator valve's wheel or in the app, and the plugin will not undo it straight away. RAMSES ESP tells the plugin who made each change, and a room changed by hand is left alone for an hour from the moment it was changed. Then the plugin puts it back on its plan, even if the change was a permanent one (1.35.0). The Event Log says when a room is being left alone, giving the time such as *until 2:05pm*, and when it comes back. Opening a window or outside door in that room still turns its radiator down, and ends the setting made by hand.
 
-The same goes for a room changed through Indigo itself, from the Indigo client, the Home app or a dashboard. The plugin remembers what it has sent each room in the last 15 minutes, up to six settings, so a late reply to one of its own earlier settings is not taken for a person's change. A change through Indigo to any other temperature must be somebody else's, and it gets the same hour.
+The same goes for a room changed through Indigo itself, from the Indigo client, the Home app or a dashboard. The plugin remembers what it has sent each room in the last 15 minutes, up to six settings, and keeps that record across a restart, so a late reply to one of its own earlier settings is not taken for a person's change. A reply counts as the plugin's own only when its temperature, the kind of setting and its end time all match what was sent, so a person's timed setting at the same temperature is still theirs. A change through Indigo to any other temperature must be somebody else's, and it gets the same hour.
 
 The controller can report a room's new temperature a little before it says who changed it, and a change on a radiator valve may only ever come through that first way. Either way the plugin leaves the room alone meanwhile, and times the hour from when it first saw the new temperature.
+
+A radiator can also have its own highest temperature, set on the Evohome controller. When the plugin asks for more than that, the controller sets the highest it allows and reports it a few seconds later. The plugin recognises that answer as its own setting, not a change made by hand, so the room is not left alone for an hour. The Event Log says once that the room is held at no more than that temperature, and the plugin does not send the same setting again at every check.
 
 The **Hold a temperature set by hand for** setting changes the hour. With 0 a change lasts until the room's plan next changes, or midnight if that is sooner, and a room set permanently at the controller is then left alone until somebody puts it back on its timetable, for example by pressing **Auto** on the controller.
 
 The Conservatory has one more rule. While its sliding door is shut, a change made by hand is not held at all, wherever it was made: the room goes back to 12 degrees at the next check, or to 8 during the summer shut-off. Only a sensor that says the door is shut counts. One that cannot be read is not taken as shut, so the room follows its plan and is not boosted, and the Event Log says so.
 
-Because that timetable is the fallback, the plugin checks it every morning at 4am against its own plans, room by room, using the copy RAMSES ESP reads from the controller each night. If a room differs, the Event Log says where and you get one Pushover message.
+Because that timetable is the fallback, the plugin checks it every morning at 4am against its own plans, room by room, using the copy RAMSES ESP reads from the controller each night. If a room differs, the Event Log says where, once a day, and you get one Pushover message, which is not sent again while the same rooms differ in the same way. If none of the radiators carries a timetable, which needs RAMSES ESP 1.13.0 or later, the Event Log says so once a day.
 
 Between heating checks, the plugin looks every 30 seconds at the things that need a quicker answer: a boost or a 24-hour override running out, the En Suite's 6am start and 10am finish, and the En Suite window during a drying run.
 
 If one room fails — a radiator missing from Indigo, say — the other rooms are still done. The Event Log names the room and the fault once, rather than at every heating check, and says when the room is being checked again ([troubleshooting](troubleshooting.md)). If a radiator has no temperature reading, or its temperature has not been reported for 45 minutes, the plugin does not use the reading it has. The room follows its plan and every other rule, away mode, boosts, temperatures set by hand and the Conservatory's door included, and the radiator valve holds that setting by its own sensor. Only the overheat rule needs the room's temperature, so it is left out, and a turn-down it had made is lifted. The plugin says so once in the Event Log, and again once the room is reporting. With RAMSES ESP 1.16.0 or later this goes by the time of the last temperature report, and with 1.17.0 or later by a count of seconds that the clocks going back in October cannot confuse. Older versions can only say when anything was last heard from the room, and the controller keeps sending its setpoints even when the temperature has stopped.
 
-If a whole heating check fails, the Event Log gives the error once, with the detail needed to find it, and says when the checks work again. The next check comes at the usual time, not straight away. A fault in the hourly report or the plugin's own log files does not stop the rooms being done.
+If a whole heating check fails, the Event Log gives the error once, with the detail needed to find it, and says when the checks work again. The next check comes at the usual time, not straight away. A fault in the hourly report, the weather, the snow forecast or the plugin's own log files does not stop the rooms being done.
+
+If RAMSES ESP is stopped, or refuses the settings, nothing can reach the radiators. The Event Log says so once, and each heating check tries again. When every setting has been refused for two hours, you get one Pushover message, and an email to the overheat alert address if one is set, saying the heating cannot reach the radiators, and one more when settings get through again. A restart in between sends neither again. Meanwhile each radiator goes back to the Evohome controller's own timetable once its last setting runs out.
 
 ## How each room's temperature is decided
 
@@ -48,12 +52,12 @@ Otherwise, the plugin starts from the room's plan and works down this list. Wher
 1. **The room's plan.** The temperature for this hour from `schedules.py`, or the guest plan when that room has a guest.
 2. **The weather.** One degree comes off above 8 degrees outside, and two above 9. When snow is forecast, a little is added — one degree to start with.
 3. **Bedroom limits.** Bedroom 1, Bedroom 2 and the Utility Room go no higher than 16 degrees, or 18 for Bedroom 2 when it has a guest. Bedroom 3, which holds my computers, goes no higher than 14.
-4. **Overheating.** If the room is too warm, its radiator is turned down, and nothing below this in the list changes that. The section below explains it.
+4. **Overheating.** If the room is too warm, its radiator is turned down, and nothing below this in the list changes that. A boosted room, and the En Suite during its morning schedule, are not turned down. The section below explains it.
 5. **The room's own rule.** The Conservatory is held at 12 degrees while its sliding door is shut, and an overheating Conservatory with its door shut is not set above 12 either. The En Suite has its [morning schedule and drying run](en-suite.md).
 6. **Away.** Away mode sets every room to 14 degrees, or 16 when it is below 3 degrees outside.
-7. **Mild weather.** Above 14 degrees outside, the radiator goes down to 8 degrees. The En Suite's morning schedule and drying run are the exceptions.
-8. **Boost.** The boost, or the timed boost, adds its two or three degrees, but not to a room with a window or outside door open, which keeps its open-window setting, and not while away mode is on or it is mild outside.
-9. **Both out.** Takes four degrees off, except while away mode is on, when it is mild outside, or for a room with a window or door open.
+7. **Mild weather.** Above 14 degrees outside, the radiator goes down to 8 degrees. A boosted room, the Conservatory while its shut sliding door holds it at 12, and the En Suite's morning schedule and drying run are the exceptions.
+8. **Boost.** The Boost variable or a timed boost sets the boosted rooms to 22 degrees, and beats overheating, mild weather and both out. Only an open window or outside door, away mode and the Conservatory's shut sliding door stop it. See [modes and boosts](modes-and-boosts.md).
+9. **Both out.** Takes four degrees off, except while away mode is on, when it is mild outside, and for a boosted room, an overheating room, the Conservatory held at 12 by its sliding door and the En Suite's drying run.
 
 The answer is rounded to the nearest half degree, which is as fine as Evohome goes, and kept between 8 and 30 degrees.
 
@@ -80,7 +84,7 @@ A radiator is still warm for a while after its valve shuts, so a room that is he
 
 It turns the radiator back up once the room has stopped warming and settled back near its target, and only after it has been turned down for at least 45 minutes, so a valve is not opened and shut every few minutes. If the room falls a whole degree below its target before then, it turns the radiator back up at once.
 
-A room's target can already be 12 degrees or less, such as a night plan of 12 on a mild night. There is then nothing lower to turn it down to, so the plugin leaves the setting at the target rather than raising it to 12.
+A room's target can already be 12 degrees or less, such as a night plan of 12 on a mild night. There is then nothing lower to turn it down to, so the plugin leaves the setting at the target rather than raising it to 12. The room still counts as over its target: the log says it is **Above target** with **nothing lower to set**, and the room is shown in the overheat status.
 
 A room turned down while it is still warming and below its target is not overheating. The plugin's log calls that an **Early cut** and says the room is **still warming**, and the room is not listed as overheating.
 
@@ -90,7 +94,7 @@ Every one of these times is measured by the clock. A window or door that opens o
 
 ### The gentler rule, on trial
 
-Since 1.34.0 the Dining Room and the Living Room Door radiator use a gentler rule instead. They get their target and are left alone, because the valve closes by itself when the room reaches its setting. Only when a room has been more than 1.5 degrees above its target for half an hour, timed from the first reading over that line, is the setting lowered, by 1 degree and never below 12. It goes back as soon as the room is within half a degree of target. A reading back under the line starts the half hour again, and so does a boost. The trial is to see whether those rooms hold a steadier temperature than they did with the 45 minute turn-down.
+Since 1.34.0 the Dining Room and the Living Room Door radiator use a gentler rule instead. They get their target and are left alone, because the valve closes by itself when the room reaches its setting. Only when a room has been more than 1.5 degrees above its target for half an hour, timed from the first reading over that line, is the setting lowered, by 1 degree and never below 12. It goes back as soon as the room is within half a degree of target. A reading back under the line starts the half hour again, and so does a boost. The half hour also counts time the plugin was stopped, so a room that was over the line before a restart and is still over after it is lowered at the first check, which does no harm because the cut is only 1 degree. The trial is to see whether those rooms hold a steadier temperature than they did with the 45 minute turn-down.
 
 ### Overheating alerts
 
@@ -108,7 +112,9 @@ The plugin takes the outdoor temperature from the first of these it can read:
 2. **OpenWeatherMap**, which the plugin asks for the weather at most once every 15 minutes. Weather more than three hours old is not used.
 3. The **Fallback temperature** in the settings, 6 degrees to start with.
 
-OpenWeatherMap also supplies the forecast the snow boost looks at, and the wind, cloud and sunrise details in the hourly report.
+OpenWeatherMap also supplies the forecast the snow boost looks at, and the wind, cloud and sunrise details in the hourly report. The report names the source the temperature really came from. When OpenWeatherMap's weather is more than three hours old, the report says how old it is and leaves its conditions out, rather than showing them as the weather now.
+
+The Event Log says once when the house moves onto the fallback temperature, and once when a real reading comes back. A missing OpenWeatherMap key, or weather that cannot be fetched, is said once, again if the reason changes, and once more when the weather comes through again. The highest and lowest outdoor temperatures the plugin records come from real readings only, never from the fallback.
 
 During the [summer shut-off](summer-shut-off.md) the heating check stops, and so does the plugin's asking OpenWeatherMap for new weather.
 

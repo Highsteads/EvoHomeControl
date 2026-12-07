@@ -11,11 +11,11 @@ import json
 import os
 import re
 import sys
-import tempfile
 import types
 import unittest
 from datetime import datetime
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -38,7 +38,7 @@ class _Base(unittest.TestCase):
     ALERTS_ON = True
 
     def setUp(self):
-        self.mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         self.sent = []          # (title, message, priority) for Pushover
         self.events = []
         self.logged = []
@@ -404,7 +404,7 @@ class TestHelpers(unittest.TestCase):
                 self.assertEqual(om.coerce_holdoff_mins(raw), want)
 
     def test_a_bad_value_on_the_monitor_falls_back_rather_than_raising(self):
-        mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        mon = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         mon.target_drop_holdoff_mins = ""
         mon.initialize_room(ROOM)
         mon.history[ROOM]["target_dropped_at"] = 1000.0

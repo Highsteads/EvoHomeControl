@@ -14,12 +14,12 @@
 import importlib.util
 import os
 import sys
-import tempfile
 import time
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -33,7 +33,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:
@@ -209,7 +209,7 @@ class TestGlobalBoostAndOverheat(_Rooms):
     @mock.patch.object(hl, "_slide_door_open", return_value=True)
     @mock.patch.dict(hl.schedules.BOOST_TARGETS, {"Conservatory": 22.0})
     def test_a_warming_room_on_global_boost_gets_its_boost(self, _slide):
-        monitor = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        monitor = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         monitor.initialize_room("Conservatory")
         now = time.time()                         # readings five minutes apart
         monitor.history["Conservatory"]["temp_history"] = [[now - 600, 18.3],
@@ -220,7 +220,7 @@ class TestGlobalBoostAndOverheat(_Rooms):
     @mock.patch.object(hl, "_slide_door_open", return_value=True)
     @mock.patch.dict(hl.schedules.BOOST_TARGETS, {"Conservatory": 22.0})
     def test_a_room_already_past_its_boosted_target_stays_at_its_boost(self, _slide):
-        monitor = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        monitor = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
         monitor.initialize_room("Conservatory")
         now = time.time()
         monitor.history["Conservatory"]["temp_history"] = [[now - 600, 22.2],

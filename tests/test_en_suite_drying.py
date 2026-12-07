@@ -27,6 +27,7 @@ import types
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
+import scratch_folders
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -49,8 +50,7 @@ def _scratch(name):
     if _SCRATCH_DIR is None:
         import atexit
         import shutil
-        import tempfile
-        _SCRATCH_DIR = tempfile.mkdtemp(prefix="evohome-test-")
+        _SCRATCH_DIR = scratch_folders.scratch_dir(prefix="evohome-test-")
         atexit.register(shutil.rmtree, _SCRATCH_DIR, ignore_errors=True)
     import os as _os_scratch
     return _os_scratch.path.join(_SCRATCH_DIR, name)
@@ -64,7 +64,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
     @staticmethod
     def getPlugin(plugin_id):

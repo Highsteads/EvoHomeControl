@@ -201,9 +201,12 @@ OVERHEAT_PASSIVE_MINUTES    = 15
 # 07-12-2026, findings 5, 129 and 42): the gentle rule's 30 minutes, the 45-minute
 # valve-off, the passive-warmth test and the rate of rise. They used to be counted in
 # heating checks, and every extra check a window, a door, a boost or a settings save asks
-# for counted as five minutes, so a busy door could halve them. A reading is judged at
-# the moment its heating cycle was due (process_room_temperature's cycle_epoch), so two
-# five-minute cycles are never less than five minutes apart. The rate of rise keeps only
+# for counted as five minutes, so a busy door could halve them. Every room in a cycle is
+# judged at one moment: the start of the 30-second tick that ran the cycle (plugin.py's
+# store["cycle_started"], process_room_temperature's cycle_epoch), not the moment the
+# cycle was due. A cycle that runs on time follows the last one by at least the heating
+# interval on that clock; one asked for by a window or a boost can follow it sooner, and
+# its reading counts for the time that really passed. The rate of rise keeps only
 # readings at least RATE_SPACING of a heating interval apart: a reading taken a minute
 # after the last says nothing about how fast the room is warming.
 RATE_SPACING                =  0.75
@@ -266,6 +269,8 @@ GENTLE_RELEASE         = 0.5
 # 23=above target (passive warmth — solar/internal gain, still above target with the
 #    radiator turned down for OVERHEAT_PASSIVE_MINUTES)
 # 25=En Suite drying run (radiator held warm to dry the room out)
+# 16 (above a target of 12 or less, with nothing lower to set: audit of batch A2, L1) is
+# not one: nothing is held for it, and it shows in the hourly lines.
 ALERT_LOG_MESSAGES = {1, 2, 3, 4, 5, 17, 19, 20, 21, 22, 23, 25}
 
 # En Suite morning schedule temperature, 06:00-09:59 every day for the morning shower.
@@ -498,7 +503,51 @@ def needs_override_refresh(dev, permanent=False, now=None, until=None):
 _LAST_KIND = {}
 
 
+# The spell of refused settings (audit of 07-12-2026 batch A2, N3): since when every
+# setting this plugin has tried to send has been refused, for any reason (RAMSES ESP off,
+# not running, raising or refusing), and the last reason given. One accepted setting ends
+# it. A timed setting that keeps being refused sends nothing at all, by design, so the
+# rooms lapse to the Evohome controller's own timetable within two hours; plugin.py sends
+# one Pushover when a spell reaches REFUSAL_ALERT_SECS and one when it ends. The start is
+# saved with the plugin's state, so a restart neither forgets it nor sends it again.
+REFUSAL_ALERT_SECS = 2 * 3600
+_REFUSAL_SPELL = {"since": None, "reason": None}
+
+
+def refusal_spell():
+    """(since, reason) for the spell of refused settings, or (None, None) when the last
+    setting sent was accepted. since is seconds since the epoch."""
+    return _REFUSAL_SPELL["since"], _REFUSAL_SPELL["reason"]
+
+
+def restore_refusal_spell(since, reason=None):
+    """Bring back a spell saved before a restart. Anything that is not a moment in the
+    past is ignored."""
+    if not _is_epoch(since) or since <= 0 or since > time.time():
+        return
+    _REFUSAL_SPELL["since"]  = float(since)
+    _REFUSAL_SPELL["reason"] = str(reason) if reason else None
+
+
+def _note_send_outcome(dev, sent, now=None):
+    """Keep the spell above: an accepted setting ends it, a refused one starts it."""
+    if sent:
+        _REFUSAL_SPELL["since"]  = None
+        _REFUSAL_SPELL["reason"] = None
+        return
+    if _REFUSAL_SPELL["since"] is None:
+        _REFUSAL_SPELL["since"] = time.time() if now is None else float(now)
+    _REFUSAL_SPELL["reason"] = last_refusal(dev) or _REFUSAL_SPELL["reason"]
+
+
 def send_setpoint(dev, value, permanent=False, until=None):
+    """Send a setpoint (see _send_setpoint) and keep the spell of refused settings."""
+    sent = _send_setpoint(dev, value, permanent, until)
+    _note_send_outcome(dev, sent)
+    return sent
+
+
+def _send_setpoint(dev, value, permanent=False, until=None):
     """Send a setpoint: timed through RAMSES ESP's Set Temperature for a While action,
     or permanent through Indigo's own thermostat command.
 
@@ -536,25 +585,43 @@ def send_setpoint(dev, value, permanent=False, until=None):
         reply = indigo.server.getPlugin(RAMSES_PLUGIN_ID).executeAction(
             "setTemporarySetpoint", deviceId=dev.id, props=props)
     except Exception as e:
-        # A refusal for this cycle, with the real exception: logged once per distinct
-        # fault by the caller (_report_refusal), and tried again next cycle.
-        _refuse(dev, f"RAMSES ESP raised {type(e).__name__} on a timed setting ({e})")
+        # A refusal for this cycle, with the real exception: logged once per kind of
+        # fault by the caller (_report_refusal), and tried again next cycle. The latch is
+        # the exception's type, not its text, which can name the zone (audit of batch A2,
+        # N2): one text per room alternated, and the warning came back for every room at
+        # every cycle.
+        _refuse(dev, f"RAMSES ESP raised {type(e).__name__} on a timed setting ({e})",
+                key=f"RAMSES ESP raised {type(e).__name__} on a timed setting")
         return False
     if not _accepted(dev, value, reply):
         return False
-    try:
-        _LAST_KIND[int(dev.id)] = {"mode": "temporary override", "until": until,
-                                   "minutes": _OVERRIDE["minutes"], "epoch": _SENT[int(dev.id)][2]}
-    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
-        pass
+    _record_kind(dev, "temporary override", until, _OVERRIDE["minutes"])
     _timed_send_worked()
     return True
 
 
-def _refuse(dev, reason):
-    """Record why a command for this zone was not sent."""
+def _record_kind(dev, mode, until, minutes):
+    """Keep the kind of the send just noted: in _LAST_KIND, and on its entry in
+    _SENT_RECENT, so a late echo of it can be checked against its mode and end time
+    (audit of batch A1, N3)."""
     try:
-        _REFUSED[int(dev.id)] = reason
+        dev_id = int(dev.id)
+        kind = {"mode": mode, "until": until, "minutes": minutes, "epoch": _SENT[dev_id][2]}
+        _LAST_KIND[dev_id] = kind
+        recent = _SENT_RECENT.get(dev_id)
+        if recent and recent[-1][1] == kind["epoch"]:
+            recent[-1] = tuple(recent[-1][:3]) + (dict(kind),)
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+        pass
+
+
+def _refuse(dev, reason, key=None):
+    """Record why a command for this zone was not sent. `key` is what the warning is
+    latched on, when the reason's text can change from room to room; the reason itself
+    by default."""
+    try:
+        _REFUSED[int(dev.id)]      = reason
+        _REFUSAL_KEYS[int(dev.id)] = key or reason
     except (TypeError, ValueError, AttributeError):
         pass
 
@@ -564,14 +631,11 @@ def _send_permanent(dev, value):
     indigo.thermostat.setHeatSetpoint(dev, value=value)
     try:
         _REFUSED.pop(int(dev.id), None)
+        _REFUSAL_KEYS.pop(int(dev.id), None)
     except (TypeError, ValueError, AttributeError):
         pass
     note_sent(dev, value, mode="permanent override")
-    try:
-        _LAST_KIND[int(dev.id)] = {"mode": "permanent override", "until": None, "minutes": 0,
-                                   "epoch": _SENT[int(dev.id)][2]}
-    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
-        pass
+    _record_kind(dev, "permanent override", None, 0)
     return True
 
 
@@ -594,20 +658,41 @@ def _ramses_running():
         return True
 
 
-# {device id: reason} for the last command RAMSES ESP refused, until one is accepted.
-_REFUSED = {}
+# {device id: reason} for the last command RAMSES ESP refused, until one is accepted, and
+# {device id: key} for the text the warning is latched on (the reason, unless _refuse was
+# given a key).
+_REFUSED      = {}
+_REFUSAL_KEYS = {}
+
+# RAMSES ESP 1.18.0 and later answer Set Temporary Setpoint with {"accepted", "reason"}.
+RAMSES_REPLY_VERSION = (1, 18, 0)
+
+
+def _ramses_at_least(needed):
+    """True only when the installed RAMSES ESP is known to be `needed` or later."""
+    version = _ramses_version()
+    return version is not None and version >= needed
 
 
 def _accepted(dev, value, reply):
     """Read RAMSES ESP's answer to Set Temporary Setpoint. 1.18.0 and later answer
     {"accepted": bool, "reason": str}, which executeAction hands back as an indigo.Dict
     (not a dict subclass, so read it through .get). An older RAMSES ESP answers nothing,
-    and then the command is taken as sent, as it always was."""
+    and then the command is taken as sent, as it always was.
+
+    From a RAMSES ESP known to answer, no answer is a refusal (audit of batch A2, N1):
+    under Woad, a plugin that stops between the running check and the action gives back
+    None without raising, and that used to be recorded as a setting sent."""
     get = getattr(reply, "get", None)
-    if callable(get) and get("accepted", True) is False:
-        _REFUSED[int(dev.id)] = str(get("reason", "") or "RAMSES ESP could not send it")
+    if not callable(get):
+        if _ramses_at_least(RAMSES_REPLY_VERSION):
+            _refuse(dev, "RAMSES ESP gave no answer, so the setting may not have been sent")
+            return False
+    elif get("accepted", True) is False:
+        _refuse(dev, str(get("reason", "") or "RAMSES ESP could not send it"))
         return False
     _REFUSED.pop(int(dev.id), None)
+    _REFUSAL_KEYS.pop(int(dev.id), None)
     note_sent(dev, value, mode="temporary override")
     return True
 
@@ -772,13 +857,16 @@ def _recovery_confirmed(dev, now=None):
 # so a plugin restart does not forget a person's change.
 _SENT = {}
 
-# {device id: [(temperature, epoch, mode), ...]}: this plugin's recent sends to each zone,
-# newest last, at most SENT_ECHO_MAX and none more than SENT_ECHO_WINDOW_SECS older than the
-# newest (review 07-12-2026, findings 18 and 147). RAMSES ESP calls a late echo of ANY of
-# its last six commands within 15 minutes "indigo" (its SENT_HISTORY_MAX and
+# {device id: [(temperature, epoch, mode, kind), ...]}: this plugin's recent sends to each
+# zone, newest last, at most SENT_ECHO_MAX and none more than SENT_ECHO_WINDOW_SECS older
+# than the newest (review 07-12-2026, findings 18 and 147). RAMSES ESP calls a late echo of
+# ANY of its last six commands within 15 minutes "indigo" (its SENT_HISTORY_MAX and
 # SOURCE_WINDOW_SECONDS), and with only the latest send to compare against, the echo of an
 # earlier one was taken for a person's change made through Indigo and held for an hour.
-# mode is the kind of setting sent: "temporary override" or "permanent override".
+# mode is the kind of setting sent: "temporary override" or "permanent override"; kind is
+# its _LAST_KIND record (mode and end time), or None where it is not known. Saved with the
+# setpoint cache (audit of batch A1, N2), so a restart within 15 minutes of a send does
+# not take that send's late echo for a person's change.
 SENT_ECHO_WINDOW_SECS = 900
 SENT_ECHO_MAX         = 6
 _SENT_RECENT = {}
@@ -800,29 +888,116 @@ def note_sent(dev, value, when=None, epoch=None, mode=None):
         _SENT[dev_id] = (float(value), when, float(epoch))
         recent = [r for r in _SENT_RECENT.get(dev_id, ())
                   if float(epoch) - r[1] <= SENT_ECHO_WINDOW_SECS]
-        recent.append((float(value), float(epoch), mode))
+        recent.append((float(value), float(epoch), mode, None))
         _SENT_RECENT[dev_id] = recent[-SENT_ECHO_MAX:]
     except (TypeError, ValueError, AttributeError):
         pass
 
 
-def _echo_of_recent_send(dev, value, at_epoch, mode=None):
+def _echo_of_recent_send(dev, value, at_epoch, mode=None, whole_setting=False):
     """True when `value`, seen at `at_epoch`, is one of this plugin's recent sends to the
     zone coming back: the same temperature, sent no more than SENT_ECHO_WINDOW_SECS before
     (a second's grace for RAMSES ESP's whole-second stamps), and the same kind of setting
     where both are known. A person who sets the same temperature for good from the Indigo
-    client is told apart by the kind: RAMSES ESP sends that as a permanent setting."""
+    client is told apart by the kind: RAMSES ESP sends that as a permanent setting.
+
+    whole_setting: the zone's mode and end time come from the same report as its
+    temperature (a change RAMSES ESP has stamped), so where the send's kind is on record
+    they must be that send's too (audit of batch A1, N3). A timed setting a person makes
+    through RAMSES ESP at the same temperature is then told apart by its end time. Two
+    cases still cannot be told: a person's permanent setting at a temperature this plugin
+    sent permanent within the window (when overrideMinutes is 0, or an old RAMSES ESP),
+    and a timed one of the same length made in the same minute as ours. Without
+    whole_setting (a move the stamp has not caught up with, see _own_move) the zone still
+    shows the mode and end time of the report before, so only temperature and time count."""
     try:
         recent = _SENT_RECENT.get(int(dev.id)) or ()
         value, at_epoch = float(value), float(at_epoch)
     except (TypeError, ValueError, AttributeError):
         return False
-    for sent_value, sent_epoch, sent_mode in recent:
+    for entry in recent:
+        sent_value, sent_epoch, sent_mode = entry[:3]
+        kind = entry[3] if len(entry) > 3 else None
         if (abs(sent_value - value) <= TEMP_CHANGE_TOLERANCE
                 and -1.0 <= at_epoch - sent_epoch <= SENT_ECHO_WINDOW_SECS
-                and (mode in (None, "") or sent_mode is None or mode == sent_mode)):
+                and (mode in (None, "") or sent_mode is None or mode == sent_mode)
+                and not (whole_setting and kind and not _override_matches(dev, kind,
+                                                                          sent_epoch))):
             return True
     return False
+
+
+# A setting of ours the Evohome controller capped at the zone's own maximum (audit of
+# RAMSES ESP 1.19.5, batch B2, S1, and its finding 79). Its echo carries our mode and our
+# end time but a lower temperature. RAMSES ESP 1.19.4 called it "manual" and 1.19.5 calls
+# it "indigo"; either way it looked like a person's change after our send, the room was
+# held for an hour at the capped value, and that came back after each renewal. It is our
+# own setting: stamped within CLAMP_ECHO_SECS after our latest send to the zone, in the
+# mode we sent, with the end time we sent, and lower than what we sent. CLAMP_ECHO_SECS
+# counts from when RAMSES ESP took the command for paced delivery, not from the radio send.
+# A person's change through Indigo's own thermostat controls is a permanent override, so
+# its mode tells it apart. Only a timed setting of the same length, made through RAMSES
+# ESP's action within those seconds and lower than ours, would be taken for ours: it then
+# lasts until the hourly renewal instead of its hour. A figure higher than ours (a zone
+# minimum above 8 degrees) is still read as a change: the plugin never sends below 8 and
+# Evohome's own minimum is 5. _CLAMPED holds {device id: (temperature sent, temperature
+# the controller kept)} and _CLAMP_ANNOUNCED {room: the same pair} once said. Memory only.
+CLAMP_ECHO_SECS  = 15
+_CLAMPED         = {}
+_CLAMP_ANNOUNCED = {}
+
+
+def _clamped_by_evohome(dev, changed_epoch):
+    """True when the change the zone shows is our latest send capped at the zone's own
+    maximum by the controller (see CLAMP_ECHO_SECS), and remembered as such. Needs the
+    kind of our latest send on record: without its mode and end time it cannot be told."""
+    try:
+        dev_id = int(dev.id)
+        sent   = _SENT.get(dev_id)
+        kind   = _LAST_KIND.get(dev_id)
+        shown  = float(dev.states.get("setpointHeat"))
+        change = float(changed_epoch)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if not sent or not kind or len(sent) < 3 or not sent[2]:
+        return False
+    sent_value, sent_epoch = float(sent[0]), float(sent[2])
+    if shown >= sent_value - TEMP_CHANGE_TOLERANCE:
+        return False                     # the same as ours, or higher: not a cap
+    # A second's grace before the send, for RAMSES ESP's whole-second stamps.
+    if not -1.0 <= change - sent_epoch <= CLAMP_ECHO_SECS:
+        return False
+    if not _override_matches(dev, kind, sent_epoch):
+        return False
+    _CLAMPED[dev_id] = (sent_value, shown)
+    return True
+
+
+def _clamped_at(dev, wanted, shown):
+    """True when the controller is known to keep `wanted` at `shown` for this zone: sending
+    `wanted` again would change nothing."""
+    try:
+        clamp = _CLAMPED.get(int(dev.id))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return (clamp is not None
+            and abs(clamp[0] - float(wanted)) <= TEMP_CHANGE_TOLERANCE
+            and abs(clamp[1] - float(shown)) <= TEMP_CHANGE_TOLERANCE)
+
+
+def _announce_clamp(room, dev, log_buffer=None):
+    """Say once per room and temperature that the controller caps this room's setting
+    at the zone's own maximum."""
+    try:
+        clamp = _CLAMPED.get(int(dev.id))
+    except (TypeError, ValueError, AttributeError):
+        return
+    if clamp is None or _CLAMP_ANNOUNCED.get(room) == clamp:
+        return
+    _CLAMP_ANNOUNCED[room] = clamp
+    sent_value, shown = clamp
+    _log(f"Evohome holds the {room} radiator at no more than {shown:g} degrees, so "
+         f"{sent_value:g} could not be set.", log_buffer=log_buffer)
 
 
 def sent_snapshot():
@@ -830,9 +1005,40 @@ def sent_snapshot():
     return {str(k): [v[0], v[1].isoformat(), v[2]] for k, v in _SENT.items()}
 
 
-def restore_sent(data):
+def recent_snapshot():
+    """_SENT_RECENT as JSON-friendly data, for the setpoint cache."""
+    return {str(k): [[v[0], v[1], v[2], (v[3] if len(v) > 3 else None)] for v in items]
+            for k, items in _SENT_RECENT.items()}
+
+
+def seen_snapshot():
+    """_SEEN_SETTING as JSON-friendly data, for the setpoint cache."""
+    return {str(k): {"stamp": list(v["stamp"]), "value": v["value"], "moved": v["moved"],
+                     "moved_at": v["moved_at"]} for k, v in _SEEN_SETTING.items()}
+
+
+def _restored_kind(kind):
+    """A saved kind record, checked, or None."""
+    if not isinstance(kind, dict) or kind.get("mode") not in ("temporary override",
+                                                                 "permanent override"):
+        return None
+    until = kind.get("until")
+    try:
+        return {"mode": kind["mode"], "until": str(until) if until else None,
+                "minutes": int(kind.get("minutes") or 0), "epoch": float(kind["epoch"])}
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def restore_sent(data, recent=None):
     """Load what sent_snapshot() wrote, with or without the epoch (older caches have only
-    the local time, read as house time). Anything unreadable is skipped, never raised."""
+    the local time, read as house time), and what recent_snapshot() wrote. Anything
+    unreadable is skipped, never raised.
+
+    The recent sends refill _SENT_RECENT, and the kind of each zone's latest send refills
+    _LAST_KIND (audit of batch A1, N2): both were memory only, so a restart within 15
+    minutes of a send took that send's late echo for a person's change. A cache saved
+    before them gives each zone's latest send, with its kind unknown."""
     if not isinstance(data, dict):
         return
     for k, item in data.items():
@@ -841,6 +1047,46 @@ def restore_sent(data):
             epoch = float(item[2]) if len(item) > 2 else _now_epoch(when)
             _SENT[int(k)] = (float(item[0]), when, epoch)
         except (TypeError, ValueError, IndexError, KeyError):
+            continue
+    if not isinstance(recent, dict):
+        recent = {}
+    for dev_id, (value, _when, epoch) in list(_SENT.items()):
+        items = []
+        for item in recent.get(str(dev_id)) or ():
+            try:
+                mode = item[2] if item[2] in ("temporary override", "permanent override") else None
+                items.append((float(item[0]), float(item[1]), mode,
+                              _restored_kind(item[3] if len(item) > 3 else None)))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if not items or abs(items[-1][1] - epoch) > 1.0:
+            items.append((value, epoch, None, None))
+        _SENT_RECENT[dev_id] = items[-SENT_ECHO_MAX:]
+        kind = _SENT_RECENT[dev_id][-1][3]
+        if kind is not None and abs(kind["epoch"] - epoch) <= 1.0:
+            _LAST_KIND[dev_id] = kind
+
+
+def restore_seen(data):
+    """Load what seen_snapshot() wrote (audit of batch A1, N2), so a move of a zone's
+    setting that RAMSES ESP has not stamped keeps the moment it was first seen across a
+    restart: without it, the first look after a restart took the moved temperature for
+    the zone's reported one, and a change made by hand in that gap could be undone.
+    Anything unreadable is skipped, never raised."""
+    if not isinstance(data, dict):
+        return
+    for k, rec in data.items():
+        try:
+            stamp = tuple(str(x) for x in rec["stamp"])
+            if len(stamp) != 2:
+                continue
+            moved    = rec.get("moved")
+            moved_at = rec.get("moved_at")
+            _SEEN_SETTING[int(k)] = {
+                "stamp": stamp, "value": round(float(rec["value"]), 2),
+                "moved": None if moved is None else round(float(moved), 2),
+                "moved_at": None if moved is None or moved_at is None else float(moved_at)}
+        except (TypeError, ValueError, KeyError, AttributeError):
             continue
 
 
@@ -874,7 +1120,8 @@ def _changed_through_indigo(dev, changed):
     # A late echo of an earlier send of ours is ours too (review 07-12-2026, findings 18
     # and 147): RAMSES ESP labels it "indigo" after our newer send has gone out.
     at_epoch = changed_epoch if changed_epoch > 0 else _now_epoch(changed)
-    return not _echo_of_recent_send(dev, now_value, at_epoch, dev.states.get("zoneMode"))
+    return not _echo_of_recent_send(dev, now_value, at_epoch, dev.states.get("zoneMode"),
+                                    whole_setting=True)
 
 
 # {device id: {"stamp", "value", "moved", "moved_at"}}: the setting each zone showed when
@@ -885,8 +1132,8 @@ def _changed_through_indigo(dev, changed):
 # alone. A move seen without a new stamp was timed from the old stamp, so a change made
 # through Indigo could be undone in the gap, and a valve change reported by a 2309 alone
 # would have been held from the moment of this plugin's own last command. Such a move is
-# now timed from when it was first seen here. Memory only: after a restart the first look
-# at a zone starts its record.
+# now timed from when it was first seen here. Saved with the setpoint cache (audit of
+# batch A1, N2): see restore_seen.
 _SEEN_SETTING = {}
 
 
@@ -936,8 +1183,12 @@ def _own_move(dev, move, now_epoch):
     sent = _SENT.get(int(dev.id))
     if sent is None or abs(float(sent[0]) - value) <= TEMP_CHANGE_TOLERANCE:
         return True
+    # Temperature and time only: the mode and end time shown still belong to the report
+    # before this move, so they cannot say whose it is (audit of batch A1, N3).
     if _echo_of_recent_send(dev, value, first_seen):
         return True
+    if _clamped_at(dev, sent[0], value):
+        return True                  # our send, kept inside the zone's limit (B2, S1)
     return _override_has_ended(dev, now_epoch)
 
 
@@ -959,10 +1210,13 @@ def _hand_change(dev, now_epoch):
         changed = dt.strptime(str(states.get("setpointChangedAt", ""))[:19], "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return None
-    source = states.get("setpointSource")
+    source        = states.get("setpointSource")
+    changed_epoch = _changed_epoch(states, changed, now_epoch)
+    if _clamped_by_evohome(dev, changed_epoch):
+        return None                  # our send, kept inside the zone's limit (B2, S1)
     if source == "indigo" and not _changed_through_indigo(dev, changed):
         return None
-    return _changed_epoch(states, changed, now_epoch), source
+    return changed_epoch, source
 
 
 def manual_hold_until(dev, hours, now=None):
@@ -1216,6 +1470,7 @@ def check_manual_hold(room, dev, hours, now=None, log_buffer=None):
         if room in _MANUAL_ANNOUNCED:
             del _MANUAL_ANNOUNCED[room]
             _log(f"{room} is back under the heating plugin's control.", log_buffer=log_buffer)
+        _announce_clamp(room, dev, log_buffer)
         return False
     # The key carries the temperature as well as the stamp, so a second change seen
     # before RAMSES ESP stamps it is said too, and the stamp catching up is not.
@@ -1631,8 +1886,11 @@ FLOOR_HEAT_MAX_TEMP    = 27.0
 EN_SUITE_FLOOR_START_HOUR = 6    # 6 = with the morning schedule, no early start
 EN_SUITE_MORNING_START_HOUR = 6
 FLOOR_OFF_RESEND_SECS  = 600    # an Off the thermostat has not confirmed is resent this often
+FLOOR_OFF_MAX_TRIES    = 6      # floor_off_retry gives up after this many sends (an hour)
+# off_wanted: the reason of the last Off the plugin asked for, kept until the thermostat
+# reports Off (review 07-12-2026, finding 46), so the heating cycle can send it again.
 _FLOOR = {"off_sent_at": 0.0, "on_temp": FLOOR_HEAT_ON_TEMP,
-          "start_hour": EN_SUITE_FLOOR_START_HOUR}
+          "start_hour": EN_SUITE_FLOOR_START_HOUR, "off_wanted": None, "off_tries": 0}
 
 
 def coerce_floor_temp(value):
@@ -1715,6 +1973,8 @@ def floor_heat_on(log_buffer=None):
         _log("En Suite: the floor heating thermostat had no power, so it has been switched "
              "on. It will be set to heat at the next check.", log_buffer=log_buffer)
         return False
+    _FLOOR["off_wanted"] = None   # the plugin wants the floor on now
+    _FLOOR["off_tries"]  = 0
     if floor_heat_is_heating(thermostat):
         return True
     indigo.thermostat.setHvacMode(thermostat, value=indigo.kHvacMode.Heat)
@@ -1729,13 +1989,28 @@ def floor_heat_off(reason="", log_buffer=None, now=None):
     """Turn the En Suite floor off through its thermostat (mode Off). Leaves the power
     switch alone. Nothing is sent while the thermostat reports Off already, or has no
     power; an Off it has not confirmed is resent at most every FLOOR_OFF_RESEND_SECS,
-    so a 30-second caller cannot flood the Z-Wave network. Returns True when sent."""
+    so a 30-second caller cannot flood the Z-Wave network. Returns True when sent.
+
+    The Off is remembered until the thermostat reports it (review 07-12-2026, finding
+    46): most callers ask once, at 10am or when Away starts, and the heating cycle sends
+    it again through floor_off_retry() if it was lost."""
+    if _FLOOR["off_wanted"] is None:
+        _FLOOR["off_tries"] = 0
+    _FLOOR["off_wanted"] = reason or "the plugin turned it off"
+    return _send_floor_off(reason, log_buffer, now)
+
+
+def _send_floor_off(reason, log_buffer, now):
+    """floor_heat_off's sending half. Forgets the wanted Off once the floor is off."""
     switch, thermostat = _floor_devices()
     if thermostat is None:
+        _FLOOR["off_wanted"] = None
         return False
     if switch is not None and switch.states.get("onOffState") is False:
+        _FLOOR["off_wanted"] = None
         return False   # no power, so the floor is already off
     if thermostat.states.get("hvacOperationModeIsOff") is True:
+        _FLOOR["off_wanted"] = None
         return False
     now = time.time() if now is None else now
     if now - _FLOOR["off_sent_at"] < FLOOR_OFF_RESEND_SECS:
@@ -1745,6 +2020,32 @@ def floor_heat_off(reason="", log_buffer=None, now=None):
     why = f" ({reason})" if reason else ""
     _log(f"En Suite: floor heating off{why}", log_buffer=log_buffer)
     return True
+
+
+def floor_off_retry(log_buffer=None, now=None):
+    """Send again an Off the thermostat has not yet reported, once a heating cycle at
+    most and no more often than every FLOOR_OFF_RESEND_SECS (review 07-12-2026, finding
+    46). Before this the 10am Off, the Off when Away starts and the Off at the end of the
+    early start were each sent once, so a lost one left the floor heating until the next
+    morning. Gives up after FLOOR_OFF_MAX_TRIES sends and says so once, so a thermostat
+    that never reports its mode is not sent an Off every ten minutes for ever. Returns
+    True when an Off was sent."""
+    reason = _FLOOR["off_wanted"]
+    if reason is None:
+        return False
+    if _FLOOR["off_tries"] >= FLOOR_OFF_MAX_TRIES:
+        _FLOOR["off_wanted"] = None
+        _FLOOR["off_tries"]  = 0
+        _log(f"En Suite: the floor heating thermostat has still not reported Off after "
+             f"{FLOOR_OFF_MAX_TRIES} tries, so the floor may still be heating. Check the "
+             f"thermostat. Nothing more is sent until the floor is next turned on or off.",
+             level="WARNING", log_buffer=log_buffer)
+        return False
+    sent = _send_floor_off(f"{reason}, sent again because the thermostat has not "
+                           f"reported Off", log_buffer, now)
+    if sent:
+        _FLOOR["off_tries"] += 1
+    return sent
 
 
 # ---------------------------------------------------------------------------
@@ -1780,6 +2081,22 @@ def _cut_setting(target_temp, backoff=OVERHEAT_BACKOFF):
     until the plan rose."""
     lowered = max(OVERHEAT_MIN_SETPOINT, target_temp - backoff)
     return lowered if lowered < target_temp else None
+
+
+def over_with_nothing_lower(current_temp, target_temp, room_name):
+    """True when a room is over a target that is already as low as an overheat hold goes
+    (OVERHEAT_MIN_SETPOINT), by the trigger of the room's own rule. There is nothing lower
+    to set, so nothing is held (finding 43), but the room is still over its target: it is
+    reported to the overheat monitor and labelled so in the radiator log (audit of batch
+    A2, L1), and every other rule still applies to its setting."""
+    for value in (current_temp, target_temp):
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return False
+    gentle  = room_name in GENTLE_OVERHEAT_ROOMS
+    backoff = GENTLE_BACKOFF if gentle else OVERHEAT_BACKOFF
+    trigger = GENTLE_TRIGGER if gentle else OVERHEAT_TRIGGER_THRESHOLD
+    return (_cut_setting(target_temp, backoff) is None
+            and current_temp - target_temp > trigger)
 
 
 def _note_reading(room_data, current_temp, now, run_interval_mins):
@@ -1869,6 +2186,10 @@ def _gentle_overheat(current_temp, target_temp, room_data, now):
         _hold_starts(room_data, now)
         return True, lowered, amount
     if amount > GENTLE_TRIGGER:
+        # gentle_over_since is saved with the history and counts time the plugin was
+        # stopped, so a room over its line before a restart and still over after it is
+        # lowered at the first check (audit of batch A2, N4). Left as it is on purpose:
+        # the cut is 1 degree and is released within GENTLE_RELEASE of the target.
         since = room_data.get("gentle_over_since")
         if not _is_epoch(since) or since > now:
             room_data["gentle_over_since"] = since = now
@@ -1932,7 +2253,11 @@ def check_overheating(current_temp, target_temp, room_name,
         room_data["off_since"]   = None
         return False, target_temp, 0.0
 
-    was_overheating   = room_data.get("consecutive_cycles", 0) > 0
+    # A hold is running only while off_since holds its start. The monitor also counts a
+    # room over a target with nothing lower to set (audit of batch A2, L1), and nothing is
+    # held then: that count must not carry a hold into a higher target.
+    was_overheating   = (room_data.get("consecutive_cycles", 0) > 0
+                         and _is_epoch(room_data.get("off_since")))
     rate_threshold    = ROOM_SPECIFIC_RATE_THRESHOLDS.get(room_name, OVERHEAT_RATE_THRESHOLD)
     coast_margin      = ROOM_COAST_MARGINS.get(room_name, OVERHEAT_COAST_MARGIN)
     min_off_secs      = OVERHEAT_MIN_OFF_MINUTES * 60
@@ -2006,7 +2331,7 @@ def check_overheating(current_temp, target_temp, room_name,
 def get_log_message(message_code, room_name, current_setpoint, new_temp,
                     dev_temp=None, scheduled_temp=None, overheat_amount=None):
     """Generate a fixed-width tabular log line for a room update."""
-    if message_code == 17 and overheat_amount is not None:
+    if message_code in (16, 17) and overheat_amount is not None:
         temp_diff = overheat_amount
     elif dev_temp is not None and scheduled_temp is not None:
         temp_diff = dev_temp - scheduled_temp
@@ -2033,6 +2358,7 @@ def get_log_message(message_code, room_name, current_setpoint, new_temp,
         13: "Both out mode",
         14: "Radiator off",
         15: "Freeze protection",
+        16: f"Above target {temp_diff:>+5.1f}degC  (nothing lower to set)",
         17: _overheat_action(overheat_amount),
         18: "Capped at max temp",
         23: f"Above Target {overheat_amount:>+5.1f}degC  (solar gain)" if overheat_amount is not None else "Above Target   (solar gain)",
@@ -2087,6 +2413,9 @@ def get_reason_line(message_code, new_temp, overheat_amount=None):
         13: f"Reduced to {t} - Both out mode active",
         14: f"Set to {t} - Radiator turned off",
         15: f"Set to {t} - Freeze protection active",
+        16: (f"Set to {t} - {overheat_amount:.1f}degC above target, nothing lower to set"
+             if overheat_amount is not None else
+             f"Set to {t} - Above target, nothing lower to set"),
         17: _overheat_reason(t, overheat_amount),
         23: (f"Above target {t} - Solar/passive gain ({overheat_amount:+.1f}degC)"
              if overheat_amount else f"Above target {t} - Passive warmth"),
@@ -2111,11 +2440,12 @@ def _report_refusal(dev, log_buffer=None):
     Timed Boost used to retry in silence)."""
     reason = last_refusal(dev) or "RAMSES ESP could not send it"
     try:
+        key = _REFUSAL_KEYS.get(int(dev.id)) or reason
         (_REFUSAL_ANNOUNCED.get("await") or {}).pop(int(dev.id), None)
     except (TypeError, ValueError, AttributeError):
-        pass
-    if _REFUSAL_ANNOUNCED.get("reason") != reason:
-        _REFUSAL_ANNOUNCED["reason"] = reason
+        key = reason
+    if _REFUSAL_ANNOUNCED.get("reason") != key:
+        _REFUSAL_ANNOUNCED["reason"] = key
         _log(f"Radiator settings are not reaching Evohome: {reason}. Each room is "
              f"tried again every cycle.", level="WARNING", log_buffer=log_buffer)
 
@@ -2174,6 +2504,11 @@ def update_radiator_setpoint(dev_radiator, new_temp, message, room_name,
         # (RAMSES_ESP v1.2.8 renamed zone_mode -> zoneMode.)
         refresh = needs_override_refresh(dev_radiator)
         changed = abs(setpoint_before - new_temp) > TEMP_CHANGE_TOLERANCE
+        # A setting the controller keeps inside the zone's own limit is as near as it will
+        # go, so sending it again every cycle changes nothing (B2, S1). It is still renewed
+        # when due, so a limit lifted later shows within the hour.
+        if changed and _clamped_at(dev_radiator, new_temp, setpoint_before):
+            changed = False
         if changed or refresh or not setpoint_available:
             if not send_setpoint(dev_radiator, new_temp):
                 # Not sent: say so once, keep the cache as it was, and let the next cycle
@@ -2343,11 +2678,16 @@ def open_window_override(room_name, dev_radiator, windows_open, doors_open,
                          last_setpoints=None, last_messages=None,
                          log_buffer=None, changes_buffer=None,
                          force_log=False, event_log_dump=True, is_away=False):
-    """Set the radiator for a room with a window or outside door open."""
-    if windows_open:
-        new_temp, message = RADIATORS_OFF_TEMP, (2 if window_count >= 2 else 1)
+    """Set the radiator for a room with a window or outside door open. The message says
+    which: 1 a window, 2 two or more windows, 3 an outside door, 4 a window and an
+    outside door together (review 07-12-2026, finding 132: 4 could never be produced)."""
+    new_temp = RADIATORS_OFF_TEMP
+    if windows_open and doors_open:
+        message = 4
+    elif windows_open:
+        message = 2 if window_count >= 2 else 1
     else:
-        new_temp, message = RADIATORS_OFF_TEMP, (4 if (windows_open and doors_open) else 3)
+        message = 3
 
     # A room's own rule may say what an open window means for it. Only the Dining
     # Room's turn-down (20/21) is kept, and not with away mode on or above
@@ -2503,36 +2843,50 @@ def process_room_temperature(
         # quiet by default; the per-room lines always reach log_buffer and so the
         # plugin's own daily log file regardless.
         event_log_dump=True,
-        # The moment this heating cycle was due, seconds since the epoch (review
-        # 07-12-2026, finding 5): every overheat wait is measured from it, so a room
-        # judged a few seconds into a slow cycle is not judged early. The clock when None.
+        # The moment the plugin's tick that runs this heating cycle started, seconds
+        # since the epoch (store["cycle_started"], review 07-12-2026, finding 5). Every
+        # overheat wait is measured from it, so the rooms of one cycle are judged at the
+        # same moment however long the cycle takes. The clock when None.
         cycle_epoch=None,
 ):
     """
     Process temperature update for one room.
 
-    Sends a W 2349 permanent-override setpoint to the RAMSES ESP thermostat
-    device (ha_device_id). All state is injected; no module globals are used.
+    Works out the room's setting and sends it to its RAMSES ESP zone device
+    (ha_device_id) through update_radiator_setpoint and send_setpoint: in season a
+    timed setting that runs for the override length in the settings and is renewed
+    before it ends, and a permanent one only from a RAMSES ESP too old for the timed
+    action, or with the override length set to none (review 07-12-2026, findings 132
+    and 146). All state is injected; no module globals are used.
 
-    A boost, timed (1.30.0) or from the Boost variable (1.32.0), holds its rooms at the
-    boost temperature for as long as it runs: only an open window or outside door, Away
-    and the Conservatory's shut sliding door beat it. See boost_wins().
-
-    The 12-degree hold after Cancel Timed Boost is a hold like a plan (review
-    07-12-2026): an open window, Away, a boost and a change made by hand after the
-    cancel all beat it. A zone with no usable temperature still follows its plan and
-    every rule but the overheat one.
-
-    Priority order otherwise (highest wins, subject to overheat exception):
-      1. Overheat prevention (message 17) — always applies unless windows/doors override
-      2. Special room rules (conservatory, dining room, en suite morning)
-      3. Away mode (message 8 / 15 freeze protection)
-      4. Windows open (message 1/2)
-      5. Doors open (message 3/4)
-      6. High outdoor temp (message 7)
-      7. Boost / timed boost (message 12)
-      8. Both-out (message 13)
-      9. Normal schedule (message 11/9)
+    The steps, in the order the code takes them:
+      1. An open window or outside door beats everything (1.22.0): open_window_override
+         sets the radiator to 8 (the Dining Room to 16 in its own conditions) and the
+         pass ends there (messages 1 to 4, 20 and 21).
+      2. A setting made by hand is held for the hand hold (handHoldMinutes) and the
+         pass ends there, unless a boost or Cancel Timed Boost given after it replaces
+         it, or the Conservatory's shut sliding door beats it.
+      3. The 12-degree hold after Cancel Timed Boost is a hold like a plan (review
+         07-12-2026): Away, a boost and a change made by hand after the cancel end it.
+      4. The room's plan for the hour (the guest plan in guest mode), plus the weather
+         offset, capped at the bedroom limits.
+      5. The overheat rule turns a room above its target down (17, or 23 for warmth
+         from the sun or the rest of the house; 16 when there is nothing lower to set).
+         Not while a boost wins or the room is exempt (the En Suite morning), and not
+         for a zone with no usable temperature, which follows every other step.
+      6. The room's own rules, unless the overheat rule acted: the Conservatory's shut
+         sliding door (5), the En Suite morning (22) and drying run (25).
+      7. Away mode (8, or 15 below 3 degrees outside), unless the overheat rule acted.
+      8. A mild day outside (7) turns the radiator to 8, except for a boost that wins,
+         the overheat rule, the sliding door, the En Suite morning and drying run.
+      9. A boost (12), timed (1.30.0) or from the Boost variable (1.32.0), holds its
+         rooms at the boost temperature for as long as it runs: only an open window or
+         outside door, Away and the Conservatory's shut sliding door beat it. See
+         boost_wins().
+     10. Both-out (13) takes BOTH_OUT_OFFSET off, except for the steps it must not
+         touch (overheat, the sliding door, drying, mild, Away, a winning boost).
+     11. Rounded to half a degree, kept between 8 and 30, and capped at the bedroom
+         limits again.
     """
     if last_setpoints is None:
         last_setpoints = {}
@@ -2581,6 +2935,26 @@ def process_room_temperature(
         if state == "unknown":
             unknown_contacts.append((DEV_SLIDE_DOOR_ID, why))
     _note_unknown_contacts(room_name, watched, unknown_contacts, log_buffer)
+
+    # The En Suite floor, once a heating cycle, before anything about the radiator can
+    # end the pass (review 07-12-2026, finding 47): a radiator held by hand, a Cancel
+    # Timed Boost hold or a missing radiator device used to stop the floor being set.
+    # While the morning (or the floor's early start) runs: the second chance for a 6am
+    # start that only powered the thermostat, or a Heat it did not confirm (1.21.0).
+    # floor_heat_on sends nothing while the thermostat already reports Heat at the
+    # floor temperature. Not while Away, and not while a contact cannot be read (finding
+    # 58): plugin.py's window interlock keeps the floor off then, and the two must not
+    # take turns. Otherwise an Off the thermostat has not reported is sent again
+    # (finding 46). An open window is left to open_window_override, below.
+    if floor_heat_device and not (windows_open or doors_open):
+        try:
+            if floor_heat_restore_enabled and not is_away and not unknown_contacts:
+                floor_heat_on(log_buffer=log_buffer)
+            else:
+                floor_off_retry(log_buffer=log_buffer)
+        except Exception as e:
+            _log(f"Error setting the floor heating in {room_name}: {e}",
+                 level="ERROR", log_buffer=log_buffer)
 
     # --- Retrieve RAMSES thermostat device ---
     try:
@@ -2743,6 +3117,11 @@ def process_room_temperature(
                 dev_temp, overheat_target, room_name, overheat_monitor, run_interval_mins,
                 now=judged_at
             )
+        # Over a target of 12 or less, with nothing lower to set (audit of batch A2, L1):
+        # the setting stays the target and every other rule still applies, but the room
+        # is over its target, so the monitor is told and the log says so (message 16).
+        at_floor = (not (wins or overheat_exempt) and not is_overheating
+                    and over_with_nothing_lower(dev_temp, overheat_target, room_name))
         is_passive = False
         # The Conservatory's shut sliding door holds it at 12, and an overheat cut must
         # not lift it above that: the room rules are skipped while the overheat rule acts,
@@ -2761,6 +3140,10 @@ def process_room_temperature(
             if overheat_monitor is not None and overheat_amt > 0:
                 is_passive = _passive_warmth(overheat_monitor, room_name, judged_at)
             message = 23 if is_passive else 17
+        elif at_floor:
+            overheat_amt    = dev_temp - overheat_target
+            overheat_amount = overheat_amt
+            message         = 16
 
         if overheat_monitor is not None:
             # The target the decision was judged against (boosted, or the En Suite
@@ -2768,13 +3151,14 @@ def process_room_temperature(
             # alert quote the wrong arithmetic (1.25.0, review finding 9).
             overheat_monitor.update_room(
                 room_name       = room_name,
-                is_overheating  = is_overheating,
+                is_overheating  = is_overheating or at_floor,
                 overheat_amount = overheat_amt,
                 current_temp    = dev_temp,
                 target_temp     = overheat_target,
                 outdoor_temp    = current_outdoor_temp,
                 is_passive      = is_passive,
-                reduced_temp    = adjusted_temp if is_overheating else None,
+                reduced_temp    = (adjusted_temp if is_overheating
+                                   else overheat_target if at_floor else None),
                 now             = judged_at,
             )
 
@@ -2801,20 +3185,6 @@ def process_room_temperature(
 
     # Open windows and outside doors never reach here: open_window_override() has
     # already set the radiator and returned (1.22.0).
-
-    # Restore floor heating when window closes (En Suite only, morning schedule active)
-    # Also the second chance for a 6am start that only powered the thermostat, or a
-    # command the thermostat did not confirm (1.21.0): floor_heat_on sends nothing
-    # while the thermostat already reports Heat at the morning temperature.
-    # Not while a contact cannot be read (review 07-12-2026, finding 58): plugin.py's
-    # window interlock keeps the floor off then, and the two must not take turns.
-    if (floor_heat_device and floor_heat_restore_enabled and not is_away
-            and not unknown_contacts):
-        try:
-            floor_heat_on(log_buffer=log_buffer)
-        except Exception as e:
-            _log(f"Error restoring floor heating in {room_name}: {e}",
-                 level="ERROR", log_buffer=log_buffer)
 
     # High outdoor temperature
     # 25 (drying run) is exempt: a warm damp morning still leaves wet towels, so a
@@ -2870,11 +3240,11 @@ def process_room_temperature(
     _OPEN_MESSAGES = {1, 2, 3, 4, 20, 21}
 
     if dev_temp is not None and abs(dev_temp - new_temp) <= TEMP_CHANGE_TOLERANCE:
-        if message not in (1, 2, 3, 4, 5, 7, 8, 12, 13, 14, 15, 17, 18, 20, 21, 22, 23, 25):
+        if message not in (1, 2, 3, 4, 5, 7, 8, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 25):
             message = 11
 
     elif abs(dev_setpoint - new_temp) <= TEMP_CHANGE_TOLERANCE:
-        if message not in (1, 2, 3, 4, 5, 7, 8, 12, 13, 14, 15, 17, 18, 20, 21, 22, 23, 25):
+        if message not in (1, 2, 3, 4, 5, 7, 8, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 25):
             message = 11
 
     # Window/door closed transition (open -> closed detection)

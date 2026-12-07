@@ -13,7 +13,7 @@ This runs every morning outside the [summer shut-off](summer-shut-off.md), whate
 
 - **At 6am** the radiator is set to **22 degrees** and the underfloor heating thermostat is set to heat to 14 degrees, enough to take the chill off the tiles. The floor's start time and temperature are both [settings](settings.md). With an earlier start the floor alone comes on first, and is switched off at 6am if the morning does not start. If the plugin starts later than 6am, the schedule starts then instead.
 - **Opening the window ends it for the day.** I take opening the window to mean the shower is over. Within 30 seconds the underfloor heating is switched off and the radiator goes down to 8 degrees, even if somebody has set it by hand. After that the room follows its normal plan. If the window is already open at 6am, the morning waits and starts once the window is shut.
-- **At 10am** it ends, and the underfloor heating thermostat is turned off. If the plugin was not running at 10am, it turns it off as soon as it starts again.
+- **At 10am** it ends, and the underfloor heating thermostat is turned off. If the plugin was not running at 10am, it turns it off as soon as it starts again. If the thermostat does not report that it is off, each heating check sends the off again, no more than once every ten minutes and six times in all, and the Event Log says so once if it still has not taken.
 - **Away mode** stops it. The morning does not start while away mode is on, and one already running ends within 30 seconds of away mode being switched on, with the underfloor heating switched off. If away mode is switched off before 10am, the morning starts then.
 - **The floor needs a window sensor it can read.** If the window sensor is missing from Indigo, switched off, reported offline by zigbee2mqtt, or has not been heard from for 13 hours or has never reported, the plugin cannot see an open window. It keeps the underfloor heating off until the sensor reports, and says so once in the Event Log, and again when it does. The radiator morning still runs, as every room's radiator does with a sensor the plugin cannot read, and the floor's early start waits for a sensor that says the window is shut.
 
@@ -25,7 +25,9 @@ The [overheat rule](how-it-works.md), which turns a radiator down for 45 minutes
 
 ### How the underfloor heating is switched
 
-The plugin turns the floor on and off through its thermostat, a Heatit TF021, which it sets to heat to 14 degrees for the morning and to off at all other times. The thermostat is powered through a separate switch. The plugin turns that switch on when the floor is wanted and never turns it off, because a thermostat with no power cannot be told anything. If it finds the switch off at 6am it turns it on and sets the thermostat at the next heating check, a few minutes later, once the thermostat has started up. Each heating check during the morning makes sure the thermostat really is heating, and sends the setting again if it is not.
+The plugin turns the floor on and off through its thermostat, a Heatit TF021, which it sets to heat to 14 degrees for the morning and to off at all other times. The thermostat is powered through a separate switch. The plugin turns that switch on when the floor is wanted and never turns it off, because a thermostat with no power cannot be told anything. If it finds the switch off at 6am it turns it on and sets the thermostat at the next heating check, a few minutes later, once the thermostat has started up. Each heating check during the morning makes sure the thermostat really is heating, and sends the setting again if it is not. That check does not depend on the radiator, so a radiator set by hand, or one missing from Indigo, does not stop the floor being set.
+
+If the plugin restarts during the morning, the morning carries on, and the floor is switched back on at the first check after the restart, with its own temperature setting and only once the window reads shut. A morning that ended while the plugin was stopped has its floor switched off at that first check.
 
 ## The drying run
 
@@ -40,17 +42,17 @@ Within that, a run starts when all of these are true:
 - **Dry the En Suite out every morning** is ticked in the settings.
 - The time is between the start and finish hours, **5am and 10am** to start with.
 - **The room is cold, or it is cold outside.** A room below **19 degrees** gets a run whatever the weather. A room that is not cold gets one only when it is colder outside than **12 degrees**, unless you chose **No limit**. Both figures are settings.
-- The room is **not already at the temperature the run would hold**.
+- The room is **not already at the temperature the run would hold**. This needs a room temperature limit: with **Ignore the room temperature** chosen, the outdoor rule alone decides.
 - **Away mode** is off.
 - The **En Suite window is shut**, and has not already been opened during a run that day.
 
 The plugin asks again every 30 seconds, so a morning that only turns cold at 7am still gets a run. On a morning with no run, the Event Log says why once that day, with the room and outdoor temperatures.
 
-The room temperature comes from the En Suite sensor named in the settings. If that sensor has said nothing for three hours, the plugin uses the radiator valve's own reading instead, which sits about half a degree lower and so leans towards starting a run. With neither, only the outdoor rule applies.
+The room temperature comes from the En Suite sensor named in the settings. If that sensor has not reported for three hours, going by the last seen time zigbee2mqtt gives it where it has one, the plugin uses the radiator valve's own reading instead, which sits about half a degree lower and so leans towards starting a run. With neither, only the outdoor rule applies.
 
 ### What it does
 
-It holds the En Suite radiator at the temperature you choose, **22 degrees** to start with. It drives the radiator only, and never touches the underfloor heating, which stays yours to switch by hand.
+It holds the En Suite radiator at the temperature you choose, **22 degrees** to start with. A run keeps the temperature it started with until it ends, even if the plugin restarts or the setting is changed during it. It drives the radiator only, and never touches the underfloor heating, which stays yours to switch by hand.
 
 The mild-weather rules that turn the rest of the house down do not apply to it, and a morning turning warmer does not stop a run that has started.
 

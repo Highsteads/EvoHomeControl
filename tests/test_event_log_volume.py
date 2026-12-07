@@ -25,6 +25,7 @@ import threading
 import types
 import unittest
 from datetime import datetime
+import scratch_folders
 
 # Resolve sibling source files from THIS file, never from the working directory.
 # CI runs `unittest discover` from inside this folder, but pytest from the repo
@@ -47,7 +48,7 @@ class _ServerStub:
 
     @staticmethod
     def getInstallFolderPath():
-        return "/tmp/evohome-test"
+        return scratch_folders.INSTALL_FOLDER
 
 
 class _PluginBaseStub:

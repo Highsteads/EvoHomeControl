@@ -410,6 +410,112 @@ def test_the_excluded_room_is_never_cut_above_its_target(hl, monitor):
 
 
 # ---------------------------------------------------------------------------
+# A room over a target of 12 has nothing lower to set, and is still over target
+# (audit of batch A2, L1)
+# ---------------------------------------------------------------------------
+
+class _Spy:
+    """Records what process_room_temperature tells the monitor, and passes it on."""
+
+    def __init__(self, monitor, monkeypatch):
+        self.calls = []
+        real = monitor.update_room
+
+        def update_room(**kw):
+            self.calls.append(kw)
+            return real(**kw)
+        monkeypatch.setattr(monitor, "update_room", update_room)
+
+
+def _said(hl, monkeypatch):
+    lines = []
+    monkeypatch.setattr(hl, "_log", lambda msg, level="INFO", **k: lines.append(msg))
+    return lines
+
+
+def test_a_room_5_degrees_over_a_target_of_12_is_over_target_and_kept_at_12(
+        hl, indigo_mod, monitor, clock, rig, monkeypatch):
+    """Finding 43's fix holds nothing at 12 (right), but it also stopped calling the room
+    over target: the log said 'Heating ... (valve opened)' and the monitor never saw it."""
+    spy   = _Spy(monitor, monkeypatch)
+    lines = _said(hl, monkeypatch)
+    room  = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    setpoint, message = room.check(17.0, 0, force_log_override=True)
+    assert setpoint == 12.0
+    told = spy.calls[-1]
+    assert told["is_overheating"] is True
+    assert told["overheat_amount"] == pytest.approx(5.0)
+    assert told["target_temp"] == 12.0
+    assert monitor.get_overheating_rooms() == [ROOM_STD]
+    line = [text for text in lines if text.startswith(ROOM_STD)][-1]
+    assert "Heating" not in line and "valve opened" not in line
+    assert "Above target" in line and "nothing lower" in line and "+5.0" in line
+
+
+def test_it_stays_at_12_and_the_monitor_keeps_counting(hl, indigo_mod, monitor, clock, rig):
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    for minutes in range(0, 125, 5):
+        assert room.check(17.0, minutes) == (12.0, 16), minutes
+    assert monitor.history[ROOM_STD]["consecutive_cycles"] == 25
+
+
+def test_a_target_under_12_is_still_not_raised_to_12_and_is_over_target(
+        hl, indigo_mod, monitor, clock, rig, monkeypatch):
+    spy  = _Spy(monitor, monkeypatch)
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    assert room.check(18.0, 0, temp_offset=-2.0) == (10.0, 16)
+    assert spy.calls[-1]["is_overheating"] is True
+    assert spy.calls[-1]["overheat_amount"] == pytest.approx(8.0)
+
+
+def test_away_still_applies_to_a_room_over_12(hl, indigo_mod, monitor, clock, rig):
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    assert room.check(17.0, 0, is_away=True) == (hl.AWAY_TEMP, 8)
+
+
+def test_a_room_only_just_over_12_is_not_called_over_target(hl, indigo_mod, monitor, clock, rig):
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    assert room.check(12.2, 0)[1] != 16
+    assert monitor.get_overheating_rooms() == []
+
+
+def test_when_the_plan_rises_the_room_gets_it_with_no_hold(hl, indigo_mod, monitor, clock, rig):
+    """The monitor counted the room while it was over 12, but nothing was held, so the
+    overheat rule must not treat that as a hold to carry on when the plan steps up."""
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_STD, hl.DEV_BEDROOM_2_ID, plan=12.0)
+    for minutes in (0, 5, 10):
+        room.check(17.5, minutes)               # steady, so the coast tier stays out of it
+    assert monitor.history[ROOM_STD]["consecutive_cycles"] == 3
+    room.plan = 18.0
+    assert room.check(17.5, 15) == (18.0, 11)
+
+
+def test_a_trial_room_over_12_is_over_target_with_nothing_held(
+        hl, indigo_mod, monitor, clock, rig, monkeypatch):
+    spy  = _Spy(monitor, monkeypatch)
+    room = Room(hl, indigo_mod, monitor, clock, ROOM_GENTLE, hl.DEV_DINING_ROOM_ID, plan=12.0)
+    assert room.check(14.0, 0) == (12.0, 16)
+    assert spy.calls[-1]["is_overheating"] is True
+    assert room.check(13.0, 5)[1] != 16, "inside the trial rule's 1.5 degrees"
+
+
+def test_bedroom_3_over_12_is_labelled_honestly_and_never_counted(
+        hl, indigo_mod, monitor, clock, rig, monkeypatch):
+    """Bedroom 3 is left out of the overheat rule and its monitor (servers warm it)."""
+    lines = _said(hl, monkeypatch)
+    room  = Room(hl, indigo_mod, monitor, clock, "Bedroom 3", hl.DEV_BEDROOM_3_ID, plan=12.0)
+    assert room.check(17.6, 0, force_log_override=True) == (12.0, 16)
+    assert monitor.get_overheating_rooms() == []
+    line = [text for text in lines if text.startswith("Bedroom 3")][-1]
+    assert "Heating" not in line and "Above target" in line
+
+
+def test_the_reason_line_for_a_room_over_12(hl):
+    assert hl.get_reason_line(16, 12.0, 5.6).strip() == (
+        "Set to 12degC - 5.6degC above target, nothing lower to set")
+
+
+# ---------------------------------------------------------------------------
 # A room turned down below its target is not called overheating (finding 40)
 # ---------------------------------------------------------------------------
 

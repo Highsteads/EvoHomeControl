@@ -14,6 +14,7 @@ import unittest
 
 from test_en_suite_drying import _indigo, _radiator, _window, hl
 import test_fixes_1_12 as t12
+import scratch_folders
 
 
 class TestTheTemperature(unittest.TestCase):
@@ -103,7 +104,6 @@ class TestTheMorningIsNotCutForOverheating(unittest.TestCase):
 
     def setUp(self):
         import os
-        import tempfile
         import overheat_monitor as om
         self._saved = dict(_indigo.devices)
         _indigo.devices.clear()
@@ -112,7 +112,7 @@ class TestTheMorningIsNotCutForOverheating(unittest.TestCase):
         self._saved_thermostat = _indigo.thermostat
         _indigo.thermostat = types.SimpleNamespace(
             setHeatSetpoint=lambda dev, value=None: self.written.append(value))
-        self.mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon = om.OverheatMonitor(os.path.join(scratch_folders.scratch_dir(), "h.json"))
 
     def tearDown(self):
         _indigo.thermostat = self._saved_thermostat
@@ -152,11 +152,9 @@ class TestTheMorningIsNotCutForOverheating(unittest.TestCase):
         self._run(room_temp=hl.EN_SUITE_MORNING_TEMP + 0.5, exempt=False)
         self.assertEqual(self.written, [hl.EN_SUITE_MORNING_TEMP - hl.OVERHEAT_BACKOFF])
 
-    def test_the_plugin_asks_for_the_exemption_only_while_the_morning_runs(self):
-        import inspect
-        import plugin as plugin_mod
-        src = inspect.getsource(plugin_mod.Plugin)
-        self.assertIn("overheat_exempt            = morning_active", src)
+    # The plugin asking for the exemption only while the morning runs is driven through
+    # the real heating cycle in test_en_suite_morning_exemption_wiring.py (review
+    # 07-12-2026, finding 152); it used to be a check of the source text here.
 
 
 if __name__ == "__main__":

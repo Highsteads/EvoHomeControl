@@ -14,13 +14,13 @@
 import json
 import os
 import sys
-import tempfile
 import time
 import types
 
 import pytest
 
 import weather as wx
+import scratch_folders
 
 SECRET_LAT, SECRET_LON = 51.25, -2.75            # made-up places, nobody's house
 DIALOG = {"owmLatitude": "53.5", "owmLongitude": "-1.25"}
@@ -42,7 +42,7 @@ def lines(indigo_mod, monkeypatch):
     rec = []
     monkeypatch.setattr(indigo_mod, "server", types.SimpleNamespace(
         log=lambda msg, level=None, **k: rec.append((msg, level)),
-        getInstallFolderPath=lambda: "/tmp/evohome-test",
+        getInstallFolderPath=lambda: scratch_folders.INSTALL_FOLDER,
         getPlugin=lambda pid: None))
     return rec
 
@@ -85,7 +85,7 @@ def test_indigosecrets_wins_over_the_dialog(plugin_mod, secrets):
 # ------------------------------------------------------------- the fetch
 
 def test_with_no_location_nothing_is_fetched_and_the_fallback_is_used(monkeypatch, lines):
-    folder = tempfile.mkdtemp()
+    folder = scratch_folders.scratch_dir()
     cache = os.path.join(folder, "weather_cache.json")
     with open(cache, "w", encoding="utf-8") as f:     # a fresh cache from open sea
         json.dump({"fetched_at": time.time(), "data": {"current": {"temp": 27.0}}}, f)
@@ -101,7 +101,7 @@ def test_with_no_location_nothing_is_fetched_and_the_fallback_is_used(monkeypatc
 
 
 def test_clearing_the_location_drops_what_was_fetched_for_the_old_one(lines):
-    w = wx.WeatherData(api_key="made-up-key", cache_path=os.path.join(tempfile.mkdtemp(), "c.json"),
+    w = wx.WeatherData(api_key="made-up-key", cache_path=os.path.join(scratch_folders.scratch_dir(), "c.json"),
                        lat=53.5, lon=-1.25, bypass_temp=6.0)
     from datetime import datetime
     w.current, w.last_update = {"temp": 9.5}, datetime.now()
@@ -110,7 +110,7 @@ def test_clearing_the_location_drops_what_was_fetched_for_the_old_one(lines):
 
 
 def test_an_unchanged_location_keeps_what_was_fetched(lines):
-    w = wx.WeatherData(api_key="made-up-key", cache_path=os.path.join(tempfile.mkdtemp(), "c.json"),
+    w = wx.WeatherData(api_key="made-up-key", cache_path=os.path.join(scratch_folders.scratch_dir(), "c.json"),
                        lat=53.5, lon=-1.25, bypass_temp=6.0)
     from datetime import datetime
     w.current, w.last_update = {"temp": 9.5}, datetime.now()
@@ -124,7 +124,7 @@ def _startup_plugin(plugin_mod, indigo_mod, monkeypatch, prefs):
     p = plugin_mod.Plugin.__new__(plugin_mod.Plugin)
     p.pluginPrefs = dict(prefs)
     p.store = {}
-    p.data_dir = tempfile.mkdtemp()
+    p.data_dir = scratch_folders.scratch_dir()
     p._summer_status_str = lambda: "status"
     p._summer_lockout_active = lambda: False
     monkeypatch.setattr(plugin_mod, "validate_configuration", lambda: True)
