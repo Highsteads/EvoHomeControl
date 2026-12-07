@@ -982,6 +982,16 @@ def _echo_of_recent_send(dev, value, at_epoch, mode=None, whole_setting=False):
 # another temperature is accepted for the zone; a renewal of the same temperature keeps
 # it, so a real cap is not sent again every cycle. Its announcement ends with it, so a cap
 # found again later is said again. Memory only.
+#
+# ONLY A REPORT LABELLED "indigo", AND ONLY A TIMED ONE (audit of batch A4, N1 and N2).
+# RAMSES ESP 1.19.5 and later label a cap of our setting "indigo", and the house runs a
+# later version. A "manual" report is a valve, the controller or the app, and goes to the
+# ordinary rules for a change made by hand: a person's lower figure that happened to land
+# within CLAMP_ECHO_SECS of our send, with our end time, was taken for a cap, kept for up
+# to an hour, and in the Conservatory with its sliding door shut it beat the door. With an
+# older RAMSES ESP a cap is not recognised, as in 1.35.4. A permanent report is never a
+# cap either: a permanent setting is never renewed, so a person's lower one taken for a
+# cap could outlast the hour.
 CLAMP_ECHO_SECS  = 120
 _CLAMPED         = {}
 _CLAMP_ANNOUNCED = {}
@@ -1013,16 +1023,21 @@ def _clamped_by_evohome(dev, changed_epoch):
     """True when the change the zone shows is our latest send capped at the zone's own
     maximum by the controller (see CLAMP_ECHO_SECS), and remembered as such. Needs the
     kind of our latest send on record: without its mode and end time it cannot be told.
-    A report that matches any of our recent sends is that send's echo, never a cap."""
+    A report that matches any of our recent sends is that send's echo, never a cap. Only a
+    timed report RAMSES ESP labels "indigo" can be a cap (audit of batch A4, N1 and N2)."""
     try:
         dev_id = int(dev.id)
         sent   = _SENT.get(dev_id)
         kind   = _LAST_KIND.get(dev_id)
         shown  = float(dev.states.get("setpointHeat"))
         change = float(changed_epoch)
+        source = dev.states.get("setpointSource")
+        mode   = dev.states.get("zoneMode")
     except (TypeError, ValueError, AttributeError):
         return False
     _clamp_record(dev_id, shown)
+    if source != "indigo" or mode != "temporary override":
+        return False                     # a person's change, or a permanent one: not a cap
     if not sent or not kind or len(sent) < 3 or not sent[2]:
         return False
     sent_value, sent_epoch = float(sent[0]), float(sent[2])

@@ -25,7 +25,7 @@ The same goes for a room changed through Indigo itself, from the Indigo client, 
 
 The controller can report a room's new temperature a little before it says who changed it, and a change on a radiator valve may only ever come through that first way. Either way the plugin leaves the room alone meanwhile, and times the hour from when it first saw the new temperature.
 
-A radiator can also have its own highest temperature, set on the Evohome controller. When the plugin asks for more than that, the controller sets the highest it allows and reports it a few seconds later. The plugin recognises that answer as its own setting, not a change made by hand, so the room is not left alone for an hour. The Event Log says once that the room is held at no more than that temperature, and the plugin does not send the same setting again at every check.
+A radiator can also have its own highest temperature, set on the Evohome controller. When the plugin asks for more than that, the controller sets the highest it allows and reports it a few seconds later. The plugin recognises that answer as its own setting, not a change made by hand, so the room is not left alone for an hour. It needs RAMSES ESP 1.19.5 or later, which marks that answer as coming from Indigo. A lower figure set on the valve or the controller is always a change made by hand, and so is a permanent setting. The Event Log says once that the room is held at no more than that temperature, and the plugin does not send the same setting again at every check.
 
 The **Hold a temperature set by hand for** setting changes the hour. With 0 a change lasts until the room's plan next changes, or midnight if that is sooner, and a room set permanently at the controller is then left alone until somebody puts it back on its timetable, for example by pressing **Auto** on the controller.
 
@@ -114,7 +114,7 @@ The plugin takes the outdoor temperature from the first of these it can read:
 
 OpenWeatherMap also supplies the forecast the snow boost looks at, and the wind, cloud and sunrise details in the hourly report. The report names the source the temperature really came from. When OpenWeatherMap's weather is more than three hours old, the report says how old it is and leaves its conditions out, rather than showing them as the weather now.
 
-The Event Log says once when the house moves onto the fallback temperature, at most once every 30 minutes, and once when a real reading comes back. A missing OpenWeatherMap key, or weather that cannot be fetched, is said once, again if the reason changes, and once more when the weather comes through again. The highest and lowest outdoor temperatures the plugin records come from real readings only, never from the fallback.
+The Event Log says once when the house moves onto the fallback temperature, at most once every 30 minutes, and once when a real reading comes back. If the house moves onto the fallback again within those 30 minutes and stays there for half an hour, the Event Log says so then. The moves in between are written only while debug logging is on. A missing OpenWeatherMap key, or weather that cannot be fetched, is said once, again if the reason changes, and once more when the weather comes through again. The highest and lowest outdoor temperatures the plugin records come from real readings only, never from the fallback.
 
 During the [summer shut-off](summer-shut-off.md) the heating check stops, and so does the plugin's asking OpenWeatherMap for new weather.
 

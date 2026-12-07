@@ -154,6 +154,20 @@ def test_startup_is_quiet_with_a_location(plugin_mod, indigo_mod, monkeypatch, s
     assert (p.weather.lat, p.weather.lon) == (SECRET_LAT, SECRET_LON)
 
 
+def test_the_weather_reads_the_plugins_debug_switch_live(plugin_mod, indigo_mod, monkeypatch,
+                                                         secrets, lines, hl):
+    """The fallback's DEBUG lines follow the plugin's own debug switch, the menu toggle
+    included (audit of batch A4, N3): no setting of their own."""
+    monkeypatch.setattr(plugin_mod, "_SECRETS_OWM_KEY", "made-up-key")
+    secrets((SECRET_LAT, SECRET_LON))
+    p = _startup_plugin(plugin_mod, indigo_mod, monkeypatch, {})
+    p.startup()
+    p.debug = False
+    assert p.weather.debug_on() is False
+    p.debug = True
+    assert p.weather.debug_on() is True
+
+
 def test_saving_the_dialog_with_the_location_cleared_says_so(plugin_mod, indigo_mod, monkeypatch,
                                                              secrets, lines, hl):
     monkeypatch.setattr(plugin_mod, "_SECRETS_OWM_KEY", "made-up-key")

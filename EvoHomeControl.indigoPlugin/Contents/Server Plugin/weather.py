@@ -36,7 +36,9 @@ def _slog(message, level="INFO"):
 
 
 # The WARNING for a move onto the fallback outdoor temperature is given at most once in
-# this many seconds (audit of batch A3, N4); the moves in between are DEBUG lines.
+# this many seconds (audit of batch A3, N4); the moves in between are DEBUG lines, written
+# only while the plugin's debug switch is on (audit of batch A4, N3). A spell on the
+# fallback that began without its WARNING gets it once it has lasted this long.
 FALLBACK_WARN_GAP_SECS = 30 * 60
 
 # OWM weather condition codes that indicate snow or freezing precipitation
@@ -107,7 +109,7 @@ class WeatherData:
 
     def __init__(self, api_key, cache_path, lat=None, lon=None,
                  bypass=False, bypass_temp=6.0, cache_ttl_secs=900,
-                 ecowitt_dev_id=None):
+                 ecowitt_dev_id=None, debug_on=None):
         # lat/lon are None when there is no usable location (plugin._resolve_location):
         # then nothing is fetched from OpenWeatherMap, and get_outdoor_temp() falls back
         # to bypass_temp. They used to default to 0,0, open sea at about 27 degrees all
@@ -142,6 +144,12 @@ class WeatherData:
         # fallback had one (audit of batch A3, N4).
         self._fallback_warned_at = None
         self._fallback_spell_warned = False
+        # When the present spell on the fallback began (audit of batch A4, N3).
+        self._fallback_spell_since = None
+        # Asked before a DEBUG line is written: the plugin's own debug switch (its
+        # showDebugInfo setting, read live so the menu toggle counts). A DEBUG line given
+        # to indigo.server.log is written whatever the switch says (audit of batch A4, N3).
+        self.debug_on = debug_on if callable(debug_on) else (lambda: False)
         # The OpenWeatherMap problem and the cache problem last logged, so a missing key,
         # a failed fetch or an unreadable cache is said once and again only when it
         # changes (review 07-12-2026, finding 53). Each used to be logged at every
@@ -370,28 +378,61 @@ class WeatherData:
         The WARNING is given at most once in FALLBACK_WARN_GAP_SECS, with DEBUG lines in
         between, and the INFO for the move back only after a spell that had its WARNING
         (audit of batch A3, N4): an Ecowitt reading sitting at its age limit could
-        otherwise flap the pair into the event log every few minutes."""
+        otherwise flap the pair into the event log every few minutes.
+
+        The DEBUG lines are written only while the plugin's debug switch is on, and a
+        spell that began without its WARNING gets it once it has lasted
+        FALLBACK_WARN_GAP_SECS, and then counts as warned, so its move back is INFO
+        (audit of batch A4, N3). A clock that has gone backwards cannot say how long it
+        has been, so it is taken as long enough."""
         was = self.outdoor_source
         self.outdoor_source = source
-        if source == was:
-            return
         if source == "fallback":
             now = time.time()
+            if source == was:
+                since = self._fallback_spell_since
+                if (not self._fallback_spell_warned and since is not None
+                        and (now - since >= FALLBACK_WARN_GAP_SECS or now < since)):
+                    self._fallback_warned_at = now
+                    self._fallback_spell_warned = True
+                    _slog(f"[Weather] There has been no outdoor temperature from the Ecowitt "
+                          f"sensor or OpenWeatherMap for half an hour, so the heating works "
+                          f"from the fallback of {self.bypass_temp:g} degrees until a "
+                          f"reading comes back.", level="WARNING")
+                return
+            self._fallback_spell_since = now
             last = self._fallback_warned_at
             loud = last is None or now - last >= FALLBACK_WARN_GAP_SECS or now < last
             if loud:
                 self._fallback_warned_at = now
             self._fallback_spell_warned = loud
-            _slog(f"[Weather] There is no outdoor temperature from the Ecowitt sensor or "
-                  f"OpenWeatherMap, so the heating works from the fallback of "
-                  f"{self.bypass_temp:g} degrees until a reading comes back.",
-                  level="WARNING" if loud else "DEBUG")
+            text = (f"[Weather] There is no outdoor temperature from the Ecowitt sensor or "
+                    f"OpenWeatherMap, so the heating works from the fallback of "
+                    f"{self.bypass_temp:g} degrees until a reading comes back.")
+            if loud:
+                _slog(text, level="WARNING")
+            else:
+                self._debug(text)
         elif was == "fallback":
             name = "the Ecowitt sensor" if source == "ecowitt" else "OpenWeatherMap"
-            _slog(f"[Weather] The outdoor temperature comes from {name} again, so the "
-                  f"fallback of {self.bypass_temp:g} degrees is no longer used.",
-                  level="INFO" if self._fallback_spell_warned else "DEBUG")
+            text = (f"[Weather] The outdoor temperature comes from {name} again, so the "
+                    f"fallback of {self.bypass_temp:g} degrees is no longer used.")
+            if self._fallback_spell_warned:
+                _slog(text, level="INFO")
+            else:
+                self._debug(text)
             self._fallback_spell_warned = False
+            self._fallback_spell_since = None
+
+    def _debug(self, text):
+        """A DEBUG line, written only while the plugin's debug switch is on. A switch
+        that cannot be read counts as off."""
+        try:
+            on = bool(self.debug_on())
+        except Exception:
+            on = False
+        if on:
+            _slog(text, level="DEBUG")
 
     def owm_age_secs(self):
         """Seconds since the OpenWeatherMap data in memory was loaded, or infinity when

@@ -3,7 +3,8 @@
 # Filename:    test_evohome_clamped_setting.py
 # Description: A setting of ours that the Evohome controller caps at a zone's own
 #              maximum. Its echo carries our mode and end time but a lower temperature,
-#              and RAMSES ESP labels it "manual" (1.19.4) or "indigo" (1.19.5). It is our
+#              and RAMSES ESP 1.19.5 and later label it "indigo" (1.19.4 said "manual",
+#              which is now a change made by hand, audit of batch A4, N1). It is our
 #              own setting, not a person's: no hour's hand hold, one plain line per room
 #              and value, and no resend every cycle. A real change by hand, one more than
 #              120 seconds after our send, or a figure higher than ours, is still held.
@@ -94,7 +95,7 @@ def _now(wire):
     return datetime.fromtimestamp(wire.clock, timezone.utc)
 
 
-@pytest.mark.parametrize("source", ["indigo", "manual"])
+@pytest.mark.parametrize("source", ["indigo"])
 def test_a_clamped_echo_of_our_send_gives_no_hold(hl, wire, source):
     zone = Zone(hl.DEV_BEDROOM_2_ID, temperatureInput1="19.0")
     sent = _send(hl, wire, zone, 22.0)

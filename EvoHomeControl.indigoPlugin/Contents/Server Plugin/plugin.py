@@ -5,7 +5,7 @@
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
 # Date:        07-12-2026 UK
-# Version:     1.35.6
+# Version:     1.35.7
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -237,7 +237,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.6"
+PLUGIN_VERSION  = "1.35.7"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -861,6 +861,8 @@ class Plugin(indigo.PluginBase):
             bypass         = self.pluginPrefs.get("weatherBypass", False),
             bypass_temp    = _safe_float(self.pluginPrefs.get("weatherBypassTemp"), 6.0),
             ecowitt_dev_id = ecowitt_dev_id,
+            # The plugin's own debug switch, read live (audit of batch A4, N3).
+            debug_on       = lambda: bool(getattr(self, "debug", False)),
         )
         self.weather.note_key()
         self._warn_if_no_location(owm_key)

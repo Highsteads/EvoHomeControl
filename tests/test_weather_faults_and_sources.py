@@ -7,8 +7,10 @@
 #                weather update or the snow forecast, never stops the heating cycle.
 #              - The move onto the configured fallback temperature is said once, and the
 #                move back once. A flap is a WARNING at most once in 30 minutes, with
-#                DEBUG between, and the move back is INFO only after a WARNING. The Ecowitt warnings no longer claim OpenWeatherMap
-#                takes over when it may not.
+#                DEBUG between while the debug switch is on, and the move back is INFO
+#                only after a WARNING. A quiet spell on the fallback gets its WARNING
+#                once it has lasted 30 minutes. The Ecowitt warnings no longer claim
+#                OpenWeatherMap takes over when it may not.
 #              - Old OpenWeatherMap conditions are not shown as current in the hourly lines.
 #              - A missing key, a failed fetch or an unreadable cache is said once, and
 #                again when it changes; working fetches after a problem are said once.
@@ -349,7 +351,7 @@ def test_a_flapping_source_warns_once_in_30_minutes(rec, monkeypatch):
     with DEBUG lines in between, and the move back is INFO only after a WARNING."""
     clock = _Clock()
     monkeypatch.setattr(wx, "time", clock)
-    w = _weather()
+    w = _weather(debug_on=lambda: True)
     w.current = {"temp": 9.0}
     fresh = datetime.datetime.now()
     stale = fresh - datetime.timedelta(hours=4)
@@ -374,6 +376,104 @@ def test_a_flapping_source_warns_once_in_30_minutes(rec, monkeypatch):
     assert len(_said(rec, onto, WARNING)) == 2
     assert len(_said(rec, back, 20)) == 2
     assert all(m.isascii() for m, _ in rec.lines)
+
+
+ONTO = "fallback of 6 degrees until a reading comes back"
+BACK = "comes from OpenWeatherMap again"
+HALF = "for half an hour"
+
+
+def _flap(w, clock, start, minutes, fresh, stale):
+    clock.now = start + minutes * 60
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    w.last_update = fresh
+    assert w.get_outdoor_temp() == 9.0
+
+
+def test_with_the_debug_switch_off_a_flap_writes_no_debug_lines(rec, monkeypatch):
+    """indigo.server.log writes a DEBUG line whatever the plugin's switch says, so the
+    quiet moves are written only while it is on (audit of batch A4, N3)."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()                             # the switch off, as by default
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    for minutes in range(0, 30, 5):            # six flaps inside half an hour
+        _flap(w, clock, start, minutes, fresh, stale)
+    assert len(_said(rec, ONTO, WARNING)) == 1
+    assert len(_said(rec, BACK, 20)) == 1
+    assert [m for m, lvl in rec.lines if lvl == DEBUG] == []
+
+
+def test_a_switch_that_cannot_be_read_counts_as_off(rec):
+    w = _weather(debug_on=lambda: 1 / 0)
+    w._debug("a line")
+    assert rec.lines == []
+
+
+def test_a_quiet_spell_on_the_fallback_is_warned_after_half_an_hour(rec, monkeypatch):
+    """A spell that began inside the 30 minutes after a WARNING, so quietly, gets its
+    WARNING once it has lasted 30 minutes, and then counts as warned: its move back is
+    INFO (audit of batch A4, N3)."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    _flap(w, clock, start, 0, fresh, stale)    # warned, and back
+    clock.now = start + 5 * 60                 # onto the fallback again, quietly
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    assert len(_said(rec, ONTO, WARNING)) == 1
+    for minutes in (10, 20, 34):               # still on it, under 30 minutes
+        clock.now = start + minutes * 60
+        assert w.get_outdoor_temp() == 6.0
+    assert _said(rec, HALF) == []
+    for minutes in (35, 40, 60):               # 30 minutes into the spell: said once
+        clock.now = start + minutes * 60
+        assert w.get_outdoor_temp() == 6.0
+    said = _said(rec, HALF, WARNING)
+    assert len(said) == 1
+    assert "fallback of 6 degrees" in said[0]
+    w.last_update = fresh
+    assert w.get_outdoor_temp() == 9.0
+    assert len(_said(rec, BACK, 20)) == 2, "the move back is INFO once warned"
+    assert all(m.isascii() and "|" not in m and "=" not in m for m, _ in rec.lines)
+
+
+def test_a_warned_spell_is_not_warned_again_at_half_an_hour(rec, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather(key="")
+    start = clock.now
+    for minutes in (0, 10, 31, 90):
+        clock.now = start + minutes * 60
+        assert w.get_outdoor_temp() == 6.0
+    assert len(_said(rec, ONTO, WARNING)) == 1
+    assert _said(rec, HALF) == []
+
+
+def test_a_clock_gone_backwards_warns_rather_than_stays_quiet(rec, monkeypatch):
+    """N4, mutation A22: with the clock put back since the last WARNING, how long it has
+    been cannot be told, so the next move onto the fallback is warned."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    _flap(w, clock, start, 0, fresh, stale)
+    assert len(_said(rec, ONTO, WARNING)) == 1
+    clock.now = start - 10 * 60                # the clock goes back ten minutes
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    assert len(_said(rec, ONTO, WARNING)) == 2
 
 
 def test_a_stale_ecowitt_with_recent_owm_is_not_the_fallback(rec):

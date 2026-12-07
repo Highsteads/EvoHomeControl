@@ -7,6 +7,15 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.7 - 7 December 2026
+
+Heating deep review, batch A5, from the audit of 1.35.6.
+
+- A lower temperature set on a valve or the controller just after the heating plugin sent its own is now always treated as a change made by hand, so in the Conservatory with the sliding door shut the plugin puts its setting back at the next check.
+- A cap at a radiator's highest temperature is now recognised only from RAMSES ESP 1.19.5 or later, and never from a permanent setting.
+- The quiet lines about the outdoor temperature moving onto the fallback and back are now written only while debug logging is on.
+- If the outdoor temperature stays on the fallback for half an hour after starting without a warning, the Event Log now gives the warning then, and later says when a real reading returns.
+
 ## 1.35.6 - 7 December 2026
 
 Heating deep review, batch A4, from the audit of 1.35.5. That version was held at its audit and never installed, so 1.35.6 carries all of its changes as well as these.

@@ -114,7 +114,7 @@ def test_a_cap_is_told_after_a_restart(hl, wire):
         record.clear()
     hl.restore_sent(saved, recent)
     assert hl._LAST_KIND.get(zone.id, {}).get("mode") == "temporary override"
-    _echo(zone, 21.0, "manual", sent + 3, _our_end(sent))
+    _echo(zone, 21.0, "indigo", sent + 3, _our_end(sent))
     wire.clock = sent + 60
     assert hl.manual_hold_end_epoch(zone, PLAN, now=_now(wire)) is None
     assert hl._CLAMPED == {zone.id: (22.0, 21.0)}

@@ -36,7 +36,7 @@ Your Ecowitt outdoor sensor has stopped updating, so the plugin takes the outdoo
 
 ## The log says the heating works from the fallback temperature
 
-Neither the Ecowitt sensor nor OpenWeatherMap has given an outdoor temperature, so every room's weather adjustment uses the **Fallback temperature** from the settings, 6 degrees to start with. The line says so once, and another line says when a real reading comes back. If the reading keeps coming and going, the warning is given at most once every 30 minutes. The outdoor records are not changed while the fallback is in use. Look at the lines just before it for the reason, such as an Ecowitt sensor that is offline and an OpenWeatherMap fetch that failed.
+Neither the Ecowitt sensor nor OpenWeatherMap has given an outdoor temperature, so every room's weather adjustment uses the **Fallback temperature** from the settings, 6 degrees to start with. The line says so once, and another line says when a real reading comes back. If the reading keeps coming and going, the warning is given at most once every 30 minutes, and once more if the fallback is then in use for half an hour without a break. The outdoor records are not changed while the fallback is in use. Look at the lines just before it for the reason, such as an Ecowitt sensor that is offline and an OpenWeatherMap fetch that failed.
 
 ## The log says no temperature has been reported for a zone
 
