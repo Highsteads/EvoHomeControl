@@ -194,13 +194,25 @@ class TestAway(_Rooms):
 
     def test_away_rises_to_sixteen_just_below_three_degrees_outside(self):
         """Heating review A8 (A7 audit, M9): the Set Away Mode choice promises 16 below 3
-        degrees outside, and test_xml_labels_plain.py holds the label to those words."""
-        self._room(is_away=True, current_outdoor_temp=2.9)
-        self.assertEqual(self.written, [hl.AWAY_TEMP + 2.0])
+        degrees outside, and test_xml_labels_plain.py holds the label to those words.
+        A9 (A8 audit T2, T3): the message is pinned too, and 2.99 still counts as below."""
+        for outdoor in (2.9, 2.99):
+            self.written = []
+            msg = self._room(is_away=True, current_outdoor_temp=outdoor)
+            self.assertEqual(self.written, [hl.AWAY_TEMP + 2.0], outdoor)
+            self.assertEqual(msg, 15, outdoor)
 
     def test_away_stays_at_fourteen_at_three_degrees_outside(self):
-        self._room(is_away=True, current_outdoor_temp=3.0)
+        msg = self._room(is_away=True, current_outdoor_temp=3.0)
         self.assertEqual(self.written, [hl.AWAY_TEMP])
+        self.assertEqual(msg, 8)
+
+    def test_away_with_no_outdoor_reading_holds_fourteen(self):
+        """A9 (A8 audit T1): a missing outdoor reading counts as mild, so an empty house is
+        held at 14, not 16, while the weather is unknown."""
+        msg = self._room(is_away=True, current_outdoor_temp=None)
+        self.assertEqual(self.written, [hl.AWAY_TEMP])
+        self.assertEqual(msg, 8)
 
     def test_both_out_leaves_an_open_window_alone(self):
         msg = self._room(window_open=True, is_both_out=True)
