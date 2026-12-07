@@ -417,3 +417,17 @@ def test_with_no_last_report_the_comm_time_decides(plugin_mod, sensor):
     now = datetime.now()
     assert sensor(None, now - timedelta(minutes=5)) == 70.0
     assert sensor(None, now - timedelta(minutes=limit + 5)) is None
+
+
+@pytest.mark.parametrize("last_seen", [None, "not a time"])
+def test_with_neither_time_the_sensor_is_not_fresh(plugin_mod, sensor, last_seen):
+    """No readable lastSeen and no lastSuccessfulComm: the age is unknown, so the
+    reading is not used (audit of batch A3, M44)."""
+    p = plugin_mod.Plugin
+    dev = _Sensor(None, None)
+    if last_seen is not None:
+        dev.states["lastSeen"] = last_seen
+    assert p._sensor_age_mins(dev) is None
+    del dev.lastSuccessfulComm
+    assert p._sensor_age_mins(dev) is None
+    assert sensor(None, None) is None

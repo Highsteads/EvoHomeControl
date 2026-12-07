@@ -35,6 +35,10 @@ def _slog(message, level="INFO"):
     indigo.server.log(_stamp(message), level=lvl)
 
 
+# The WARNING for a move onto the fallback outdoor temperature is given at most once in
+# this many seconds (audit of batch A3, N4); the moves in between are DEBUG lines.
+FALLBACK_WARN_GAP_SECS = 30 * 60
+
 # OWM weather condition codes that indicate snow or freezing precipitation
 # 600-622: all snow variants  |  511: freezing rain
 _SNOW_CODES = frozenset(range(600, 623)) | {511}
@@ -134,6 +138,10 @@ class WeatherData:
         # Where get_outdoor_temp() last took its figure: "ecowitt", "owm" or "fallback".
         # A move onto the fallback, and back off it, is said once each (finding 48).
         self.outdoor_source = None
+        # When the fallback WARNING was last given, and whether the present spell on the
+        # fallback had one (audit of batch A3, N4).
+        self._fallback_warned_at = None
+        self._fallback_spell_warned = False
         # The OpenWeatherMap problem and the cache problem last logged, so a missing key,
         # a failed fetch or an unreadable cache is said once and again only when it
         # changes (review 07-12-2026, finding 53). Each used to be logged at every
@@ -357,20 +365,33 @@ class WeatherData:
         fallback is said once as a warning, and a move back to a real reading once
         (review 07-12-2026, finding 48): nothing used to say that the house was running
         on the fallback, and the hourly lines that name the source reach the event log
-        only when the hourly dump is switched on."""
+        only when the hourly dump is switched on.
+
+        The WARNING is given at most once in FALLBACK_WARN_GAP_SECS, with DEBUG lines in
+        between, and the INFO for the move back only after a spell that had its WARNING
+        (audit of batch A3, N4): an Ecowitt reading sitting at its age limit could
+        otherwise flap the pair into the event log every few minutes."""
         was = self.outdoor_source
         self.outdoor_source = source
         if source == was:
             return
         if source == "fallback":
+            now = time.time()
+            last = self._fallback_warned_at
+            loud = last is None or now - last >= FALLBACK_WARN_GAP_SECS or now < last
+            if loud:
+                self._fallback_warned_at = now
+            self._fallback_spell_warned = loud
             _slog(f"[Weather] There is no outdoor temperature from the Ecowitt sensor or "
                   f"OpenWeatherMap, so the heating works from the fallback of "
                   f"{self.bypass_temp:g} degrees until a reading comes back.",
-                  level="WARNING")
+                  level="WARNING" if loud else "DEBUG")
         elif was == "fallback":
             name = "the Ecowitt sensor" if source == "ecowitt" else "OpenWeatherMap"
             _slog(f"[Weather] The outdoor temperature comes from {name} again, so the "
-                  f"fallback of {self.bypass_temp:g} degrees is no longer used.")
+                  f"fallback of {self.bypass_temp:g} degrees is no longer used.",
+                  level="INFO" if self._fallback_spell_warned else "DEBUG")
+            self._fallback_spell_warned = False
 
     def owm_age_secs(self):
         """Seconds since the OpenWeatherMap data in memory was loaded, or infinity when

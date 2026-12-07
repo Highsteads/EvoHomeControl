@@ -36,7 +36,7 @@ Your Ecowitt outdoor sensor has stopped updating, so the plugin takes the outdoo
 
 ## The log says the heating works from the fallback temperature
 
-Neither the Ecowitt sensor nor OpenWeatherMap has given an outdoor temperature, so every room's weather adjustment uses the **Fallback temperature** from the settings, 6 degrees to start with. The line says so once, and another line says when a real reading comes back. The outdoor records are not changed while the fallback is in use. Look at the lines just before it for the reason, such as an Ecowitt sensor that is offline and an OpenWeatherMap fetch that failed.
+Neither the Ecowitt sensor nor OpenWeatherMap has given an outdoor temperature, so every room's weather adjustment uses the **Fallback temperature** from the settings, 6 degrees to start with. The line says so once, and another line says when a real reading comes back. If the reading keeps coming and going, the warning is given at most once every 30 minutes. The outdoor records are not changed while the fallback is in use. Look at the lines just before it for the reason, such as an Ecowitt sensor that is offline and an OpenWeatherMap fetch that failed.
 
 ## The log says no temperature has been reported for a zone
 
@@ -54,11 +54,11 @@ The rooms named have no timetable reading from the last 30 hours, so they could 
 
 RAMSES ESP could not send the plugin's settings, and the line gives its reason, such as *the gateway is offline* or *the gateway is not hearing the Evohome controller*. Nothing was sent, so the plugin does not treat the rooms as changed, and it tries every room again each cycle. It says this once, and once more when the Evohome controller has taken a setting again, which it judges from the room showing the temperature that was sent. Check the RAMSES ESP plugin and its gateway.
 
-If every setting has been refused for two hours, you also get a Pushover message titled *The heating cannot reach the radiators*, and an email to the overheat alert address if one is set. Meanwhile the rooms follow the Evohome controller's own timetable, so open windows, away mode and boosts no longer change them. One more message, *The heating can reach the radiators again*, follows when a setting gets through.
+If every setting has been refused for two hours, you also get a Pushover message titled *The heating cannot reach the radiators*, and an email to the overheat alert address if one is set. Meanwhile the rooms follow the Evohome controller's own timetable, so open windows, away mode and boosts no longer change them. One more message, *The heating can reach the radiators again*, follows when a setting gets through. If the plugin stops trying, because no room needs a new setting for an hour and a half, the spell ends quietly before any message goes, as it can in summer.
 
 ## The log says Evohome holds a radiator at no more than so many degrees
 
-That radiator has its own highest temperature set on the Evohome controller, and the plugin asked for more. The controller set the highest it allows. This is not a fault, and the plugin does not treat it as a change made by hand. If you want the room warmer, raise that radiator's limit on the controller. The line is given once for each room and temperature.
+That radiator has its own highest temperature set on the Evohome controller, and the plugin asked for more. The controller set the highest it allows. This is not a fault, and the plugin does not treat it as a change made by hand. If you want the room warmer, raise that radiator's limit on the controller. The line is given once for each room and temperature, and again if the room is held back once more after reaching the temperature sent or being set to another.
 
 ## Every radiator is at 8 degrees
 

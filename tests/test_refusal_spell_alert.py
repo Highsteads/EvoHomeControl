@@ -188,3 +188,82 @@ def test_a_restart_keeps_the_spell_start(hl, plugin_mod, rig, monkeypatch):
     assert p.overheat.pushed == []
     _cycle(hl, rig, p, 120)
     assert len(p.overheat.pushed) == 1, "two hours from the first refusal, not from the restart"
+
+
+# ---------------------------------------------------------------------------
+# Audit of batch A3, N3: a spell with no alert lapses once nothing more is refused
+# ---------------------------------------------------------------------------
+def test_one_refusal_followed_by_nothing_gives_no_alert(hl, plugin_mod, rig):
+    """In summer one refused setting to a zone that then needs nothing more used to
+    leave the spell open, and two hours later the alert went."""
+    p = _plugin(plugin_mod, rig)
+    _cycle(hl, rig, p, 0)
+    for minutes in range(5, 300, 5):              # ticks with nothing sent
+        rig.clock.now = START + minutes * 60
+        p._check_refusal_spell(now=rig.clock.now)
+    assert p.overheat.pushed == []
+    assert hl.refusal_spell() == (None, None), "the spell lapsed quietly"
+    assert not [m for m, _ in rig.lines if "radiators" in m]
+
+
+def test_refusals_past_two_hours_still_alert_once(hl, plugin_mod, rig):
+    """The hourly renewals keep a real outage's spell going: refused once an hour, it
+    still alerts at two hours, and only once."""
+    p = _plugin(plugin_mod, rig)
+    for minutes in range(0, 300, 5):
+        if minutes % 60 == 0:
+            _cycle(hl, rig, p, minutes)
+        else:
+            rig.clock.now = START + minutes * 60
+            p._check_refusal_spell(now=rig.clock.now)
+    assert [t for t, _, _ in p.overheat.pushed] == ["The heating cannot reach the radiators"]
+
+
+def test_an_alerted_spell_does_not_lapse(hl, plugin_mod, rig):
+    p = _plugin(plugin_mod, rig)
+    for minutes in range(0, 125, 5):
+        _cycle(hl, rig, p, minutes)
+    assert len(p.overheat.pushed) == 1
+    for minutes in range(125, 600, 5):            # nothing sent for hours
+        rig.clock.now = START + minutes * 60
+        p._check_refusal_spell(now=rig.clock.now)
+    assert hl.refusal_spell()[0] == START, "only an accepted setting ends it"
+    assert len(p.overheat.pushed) == 1
+    _cycle(hl, rig, p, 600, accepted=True)
+    assert [t for t, _, _ in p.overheat.pushed][-1] == "The heating can reach the radiators again"
+
+
+def test_the_latest_refusal_is_saved_and_restored(hl, plugin_mod, rig, monkeypatch):
+    p = _plugin(plugin_mod, rig)
+    for minutes in range(0, 105, 5):
+        _cycle(hl, rig, p, minutes)
+    p = _restart(hl, plugin_mod, rig, monkeypatch)
+    assert hl.refusal_spell()[0] == START
+    assert hl.refusal_latest() == START + 100 * 60
+    rig.clock.now = START + 110 * 60
+    p._check_refusal_spell(now=rig.clock.now)
+    assert hl.refusal_spell()[0] == START, "not lapsed: refused ten minutes ago"
+    _cycle(hl, rig, p, 120)
+    assert len(p.overheat.pushed) == 1
+
+
+def test_an_old_state_file_without_the_latest_refusal_restores(hl, plugin_mod, rig,
+                                                               monkeypatch):
+    import json
+    p = _plugin(plugin_mod, rig)
+    for minutes in range(0, 65, 5):
+        _cycle(hl, rig, p, minutes)
+    path = os.path.join(rig.data_dir, "plugin_state.json")
+    with open(path, encoding="utf-8") as f:
+        saved = json.load(f)
+    saved.pop("refusal_latest")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(saved, f)
+    p = _restart(hl, plugin_mod, rig, monkeypatch)
+    assert hl.refusal_spell()[0] == START
+    assert hl.refusal_latest() == START, "the spell's start stands in for it"
+    assert not [m for m, _ in rig.lines if "could not be restored" in m]
+    for minutes in range(70, 120, 5):
+        _cycle(hl, rig, p, minutes)
+    _cycle(hl, rig, p, 120)
+    assert len(p.overheat.pushed) == 1, "the spell carried on from its saved start"

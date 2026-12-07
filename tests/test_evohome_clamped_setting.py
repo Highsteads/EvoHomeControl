@@ -5,8 +5,8 @@
 #              maximum. Its echo carries our mode and end time but a lower temperature,
 #              and RAMSES ESP labels it "manual" (1.19.4) or "indigo" (1.19.5). It is our
 #              own setting, not a person's: no hour's hand hold, one plain line per room
-#              and value, and no resend every cycle. A real change by hand, one 20 seconds
-#              or more after our send, or a figure higher than ours, is still held.
+#              and value, and no resend every cycle. A real change by hand, one more than
+#              120 seconds after our send, or a figure higher than ours, is still held.
 #              Drives the real send path, hand-hold check and radiator update with no
 #              Indigo server.
 # Author:      CliveS & Claude Opus 5.5
@@ -159,12 +159,14 @@ def test_a_permanent_hand_change_within_seconds_is_still_a_persons(hl, wire):
     assert hl.manual_hold_end_epoch(zone, PLAN, now=_now(wire)) is not None
 
 
-@pytest.mark.parametrize("after", [20, 45])
-def test_a_change_20_seconds_or_more_after_our_send_is_a_hand_change(hl, wire, after):
+@pytest.mark.parametrize("after", [125, 300])
+def test_a_change_more_than_120_seconds_after_our_send_is_a_hand_change(hl, wire, after):
+    """CLAMP_ECHO_SECS is 120 (audit of batch A3, N2): RAMSES ESP drops a setting it has
+    not sent within 120 seconds, so a later report is not our send's answer."""
     zone = Zone(hl.DEV_BEDROOM_2_ID, temperatureInput1="19.0")
     sent = _send(hl, wire, zone, 22.0)
     _echo(zone, 21.0, "indigo", sent + after, _our_end(sent))
-    wire.clock = sent + 120
+    wire.clock = sent + 400
     assert hl.manual_hold_end_epoch(zone, PLAN, now=_now(wire)) == pytest.approx(
         sent + after + 3600, abs=1)
 

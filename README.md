@@ -2,7 +2,7 @@
 
 **Runs a Honeywell Evohome house room by room from Indigo, around the clock, with no cloud involved.**
 
-**Version:** 1.35.5 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
+**Version:** 1.35.6 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
 
 **[Read the full guide](https://highsteads.github.io/EvoHomeControl/)** — setting up, how each room's temperature is decided, and what to do when something goes wrong.
 
@@ -47,6 +47,8 @@ It needs:
 The [full guide](https://highsteads.github.io/EvoHomeControl/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.35.6** - The fourth batch of fixes from the heating review, which also carries 1.35.5's changes, as that version was held and never installed. A late radio report of an earlier setting can no longer be taken for Evohome holding a room down, so a boost straight after the hourly renewal is sent at once, and a single refused setting in summer no longer leads to a false "cannot reach the radiators" alert.
 
 **v1.35.5** - The third batch of fixes from the heating review. A setting Evohome trims to a room's own limit is no longer taken for a change by hand, a running Timed Boost now survives a restart, a Pushover says so if no radiator setting has got through for two hours, the En Suite floor is told again when it misses an Off, and the weather and timetable reports say each thing once instead of every hour.
 

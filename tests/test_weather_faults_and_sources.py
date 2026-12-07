@@ -6,7 +6,8 @@
 #              - A reply that breaks OpenWeatherMap's documented layout, or a fault in the
 #                weather update or the snow forecast, never stops the heating cycle.
 #              - The move onto the configured fallback temperature is said once, and the
-#                move back once. The Ecowitt warnings no longer claim OpenWeatherMap
+#                move back once. A flap is a WARNING at most once in 30 minutes, with
+#                DEBUG between, and the move back is INFO only after a WARNING. The Ecowitt warnings no longer claim OpenWeatherMap
 #                takes over when it may not.
 #              - Old OpenWeatherMap conditions are not shown as current in the hourly lines.
 #              - A missing key, a failed fetch or an unreadable cache is said once, and
@@ -323,10 +324,56 @@ def test_running_on_the_fallback_is_said_once_and_its_end_once(rec):
     assert w.get_outdoor_temp() == 9.0
     assert w.get_outdoor_temp() == 9.0
     assert len(_said(rec, "comes from OpenWeatherMap again")) == 1
-    w.last_update = datetime.datetime.now() - datetime.timedelta(hours=4)
-    w.get_outdoor_temp()
-    assert len(_said(rec, "fallback of 6 degrees", WARNING)) == 2
     assert all(ord(ch) < 128 for m, _ in rec.lines for ch in m)
+
+
+class _Clock:
+    """weather.time with a clock the test moves."""
+
+    def __init__(self):
+        self.now = 1_765_000_000.0
+
+    def time(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+DEBUG = 10
+
+
+def test_a_flapping_source_warns_once_in_30_minutes(rec, monkeypatch):
+    """An OpenWeatherMap reading sitting at its age limit flaps the source between it and
+    the fallback (audit of batch A3, N4). The WARNING comes at most once in 30 minutes,
+    with DEBUG lines in between, and the move back is INFO only after a WARNING."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    for minutes in range(0, 30, 5):            # six flaps inside half an hour
+        clock.now = start + minutes * 60
+        w.last_update = stale
+        assert w.get_outdoor_temp() == 6.0
+        w.last_update = fresh
+        assert w.get_outdoor_temp() == 9.0
+    onto = "fallback of 6 degrees until a reading comes back"
+    back = "comes from OpenWeatherMap again"
+    assert len(_said(rec, onto, WARNING)) == 1
+    assert len(_said(rec, onto, DEBUG)) == 5
+    assert len(_said(rec, back, 20)) == 1, "INFO only for the move after the WARNING"
+    assert len(_said(rec, back, DEBUG)) == 5
+    clock.now = start + 30 * 60                # half an hour on: said again
+    w.last_update = stale
+    w.get_outdoor_temp()
+    w.last_update = fresh
+    w.get_outdoor_temp()
+    assert len(_said(rec, onto, WARNING)) == 2
+    assert len(_said(rec, back, 20)) == 2
+    assert all(m.isascii() for m, _ in rec.lines)
 
 
 def test_a_stale_ecowitt_with_recent_owm_is_not_the_fallback(rec):

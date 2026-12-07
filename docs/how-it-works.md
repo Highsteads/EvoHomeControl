@@ -39,7 +39,7 @@ If one room fails — a radiator missing from Indigo, say — the other rooms ar
 
 If a whole heating check fails, the Event Log gives the error once, with the detail needed to find it, and says when the checks work again. The next check comes at the usual time, not straight away. A fault in the hourly report, the weather, the snow forecast or the plugin's own log files does not stop the rooms being done.
 
-If RAMSES ESP is stopped, or refuses the settings, nothing can reach the radiators. The Event Log says so once, and each heating check tries again. When every setting has been refused for two hours, you get one Pushover message, and an email to the overheat alert address if one is set, saying the heating cannot reach the radiators, and one more when settings get through again. A restart in between sends neither again. Meanwhile each radiator goes back to the Evohome controller's own timetable once its last setting runs out.
+If RAMSES ESP is stopped, or refuses the settings, nothing can reach the radiators. The Event Log says so once, and each heating check tries again. When every setting has been refused for two hours, with refusals still coming at least every hour and a half, you get one Pushover message, and an email to the overheat alert address if one is set, saying the heating cannot reach the radiators, and one more when settings get through again. A restart in between sends neither again. Meanwhile each radiator goes back to the Evohome controller's own timetable once its last setting runs out.
 
 ## How each room's temperature is decided
 
@@ -114,7 +114,7 @@ The plugin takes the outdoor temperature from the first of these it can read:
 
 OpenWeatherMap also supplies the forecast the snow boost looks at, and the wind, cloud and sunrise details in the hourly report. The report names the source the temperature really came from. When OpenWeatherMap's weather is more than three hours old, the report says how old it is and leaves its conditions out, rather than showing them as the weather now.
 
-The Event Log says once when the house moves onto the fallback temperature, and once when a real reading comes back. A missing OpenWeatherMap key, or weather that cannot be fetched, is said once, again if the reason changes, and once more when the weather comes through again. The highest and lowest outdoor temperatures the plugin records come from real readings only, never from the fallback.
+The Event Log says once when the house moves onto the fallback temperature, at most once every 30 minutes, and once when a real reading comes back. A missing OpenWeatherMap key, or weather that cannot be fetched, is said once, again if the reason changes, and once more when the weather comes through again. The highest and lowest outdoor temperatures the plugin records come from real readings only, never from the fallback.
 
 During the [summer shut-off](summer-shut-off.md) the heating check stops, and so does the plugin's asking OpenWeatherMap for new weather.
 

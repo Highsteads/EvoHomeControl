@@ -510,8 +510,15 @@ _LAST_KIND = {}
 # rooms lapse to the Evohome controller's own timetable within two hours; plugin.py sends
 # one Pushover when a spell reaches REFUSAL_ALERT_SECS and one when it ends. The start is
 # saved with the plugin's state, so a restart neither forgets it nor sends it again.
+# "latest" is the moment of the spell's latest refusal (audit of batch A3, N3): a spell
+# whose alert has not gone lapses quietly once nothing has been refused for
+# REFUSAL_LAPSE_SECS, the renewal period and half an hour more. In summer one refused
+# setting to a zone that then needed nothing more left the spell open, and two hours later
+# a Pushover said the radiators could not be reached. In season the hourly renewals keep a
+# real outage's spell going, so its alert still goes at two hours.
 REFUSAL_ALERT_SECS = 2 * 3600
-_REFUSAL_SPELL = {"since": None, "reason": None}
+REFUSAL_LAPSE_SECS = OVERRIDE_RENEW_MINUTES * 60 + 30 * 60
+_REFUSAL_SPELL = {"since": None, "reason": None, "latest": None}
 
 
 def refusal_spell():
@@ -520,23 +527,41 @@ def refusal_spell():
     return _REFUSAL_SPELL["since"], _REFUSAL_SPELL["reason"]
 
 
-def restore_refusal_spell(since, reason=None):
+def refusal_latest():
+    """Seconds since the epoch of the spell's latest refusal, or None with no spell."""
+    return _REFUSAL_SPELL["latest"]
+
+
+def end_refusal_spell():
+    """End the spell without an accepted setting: it lapsed (see REFUSAL_LAPSE_SECS)."""
+    _REFUSAL_SPELL.update({"since": None, "reason": None, "latest": None})
+
+
+def restore_refusal_spell(since, reason=None, latest=None):
     """Bring back a spell saved before a restart. Anything that is not a moment in the
-    past is ignored."""
-    if not _is_epoch(since) or since <= 0 or since > time.time():
+    past is ignored. A state saved before the latest refusal was kept has none: the
+    spell's start stands in for it, as does a latest that is unreadable, in the future
+    or before the start."""
+    now = time.time()
+    if not _is_epoch(since) or since <= 0 or since > now:
         return
+    if not _is_epoch(latest) or latest < since or latest > now:
+        latest = since
     _REFUSAL_SPELL["since"]  = float(since)
     _REFUSAL_SPELL["reason"] = str(reason) if reason else None
+    _REFUSAL_SPELL["latest"] = float(latest)
 
 
 def _note_send_outcome(dev, sent, now=None):
-    """Keep the spell above: an accepted setting ends it, a refused one starts it."""
+    """Keep the spell above: an accepted setting ends it, a refused one starts it or
+    moves its latest refusal on."""
     if sent:
-        _REFUSAL_SPELL["since"]  = None
-        _REFUSAL_SPELL["reason"] = None
+        end_refusal_spell()
         return
+    moment = time.time() if now is None else float(now)
     if _REFUSAL_SPELL["since"] is None:
-        _REFUSAL_SPELL["since"] = time.time() if now is None else float(now)
+        _REFUSAL_SPELL["since"] = moment
+    _REFUSAL_SPELL["latest"] = moment
     _REFUSAL_SPELL["reason"] = last_refusal(dev) or _REFUSAL_SPELL["reason"]
 
 
@@ -886,6 +911,9 @@ def note_sent(dev, value, when=None, epoch=None, mode=None):
             epoch = _now_epoch(when)
         dev_id = int(dev.id)
         _SENT[dev_id] = (float(value), when, float(epoch))
+        clamp = _CLAMPED.get(dev_id)
+        if clamp is not None and abs(clamp[0] - float(value)) > TEMP_CHANGE_TOLERANCE:
+            _forget_clamp(dev_id)        # another temperature sent: the cap is not known
         recent = [r for r in _SENT_RECENT.get(dev_id, ())
                   if float(epoch) - r[1] <= SENT_ECHO_WINDOW_SECS]
         recent.append((float(value), float(epoch), mode, None))
@@ -935,22 +963,57 @@ def _echo_of_recent_send(dev, value, at_epoch, mode=None, whole_setting=False):
 # own setting: stamped within CLAMP_ECHO_SECS after our latest send to the zone, in the
 # mode we sent, with the end time we sent, and lower than what we sent. CLAMP_ECHO_SECS
 # counts from when RAMSES ESP took the command for paced delivery, not from the radio send.
+# RAMSES ESP sends one setting every 5 seconds and drops one it has not sent within 120
+# (its SETPOINT_SEND_GAP_SECONDS and SETPOINT_QUEUE_MAX_SECONDS), so the last of twelve
+# zones can be answered a minute after it was taken, and the window is 120 seconds (audit
+# of batch A3, N2; it was 15). The window can be that wide because a report that matches
+# any of our recent sends, in its mode and end time, is never taken for a cap (audit of
+# batch A3, N1): the late echo of an hourly renewal of 20, landing just after a boost of
+# 22, was recorded as "Evohome caps this room at 20", and the boost was then not sent
+# again until the next renewal. _override_matches still asks for our mode and end time.
 # A person's change through Indigo's own thermostat controls is a permanent override, so
 # its mode tells it apart. Only a timed setting of the same length, made through RAMSES
 # ESP's action within those seconds and lower than ours, would be taken for ours: it then
 # lasts until the hourly renewal instead of its hour. A figure higher than ours (a zone
 # minimum above 8 degrees) is still read as a change: the plugin never sends below 8 and
 # Evohome's own minimum is 5. _CLAMPED holds {device id: (temperature sent, temperature
-# the controller kept)} and _CLAMP_ANNOUNCED {room: the same pair} once said. Memory only.
-CLAMP_ECHO_SECS  = 15
+# the controller kept)} and _CLAMP_ANNOUNCED {device id: the same pair} once said. A
+# record ends when the zone shows the temperature sent or more, or when a setting of
+# another temperature is accepted for the zone; a renewal of the same temperature keeps
+# it, so a real cap is not sent again every cycle. Its announcement ends with it, so a cap
+# found again later is said again. Memory only.
+CLAMP_ECHO_SECS  = 120
 _CLAMPED         = {}
 _CLAMP_ANNOUNCED = {}
+
+
+def _forget_clamp(dev_id):
+    """End the record of a cap on this zone, and its announcement with it."""
+    _CLAMPED.pop(dev_id, None)
+    _CLAMP_ANNOUNCED.pop(dev_id, None)
+
+
+def _clamp_record(dev_id, shown):
+    """The cap on record for this zone, or None. A zone that shows the temperature sent,
+    or more, is no longer capped: the record is ended."""
+    clamp = _CLAMPED.get(dev_id)
+    if clamp is None:
+        return None
+    try:
+        reached = float(shown) >= clamp[0] - TEMP_CHANGE_TOLERANCE
+    except (TypeError, ValueError):
+        return clamp                     # nothing readable shown: the record stands
+    if reached:
+        _forget_clamp(dev_id)
+        return None
+    return clamp
 
 
 def _clamped_by_evohome(dev, changed_epoch):
     """True when the change the zone shows is our latest send capped at the zone's own
     maximum by the controller (see CLAMP_ECHO_SECS), and remembered as such. Needs the
-    kind of our latest send on record: without its mode and end time it cannot be told."""
+    kind of our latest send on record: without its mode and end time it cannot be told.
+    A report that matches any of our recent sends is that send's echo, never a cap."""
     try:
         dev_id = int(dev.id)
         sent   = _SENT.get(dev_id)
@@ -959,6 +1022,7 @@ def _clamped_by_evohome(dev, changed_epoch):
         change = float(changed_epoch)
     except (TypeError, ValueError, AttributeError):
         return False
+    _clamp_record(dev_id, shown)
     if not sent or not kind or len(sent) < 3 or not sent[2]:
         return False
     sent_value, sent_epoch = float(sent[0]), float(sent[2])
@@ -969,6 +1033,9 @@ def _clamped_by_evohome(dev, changed_epoch):
         return False
     if not _override_matches(dev, kind, sent_epoch):
         return False
+    # The late echo of an earlier send of ours, in its own mode and end time (N1).
+    if _echo_of_recent_send(dev, shown, change, whole_setting=True):
+        return False
     _CLAMPED[dev_id] = (sent_value, shown)
     return True
 
@@ -977,7 +1044,7 @@ def _clamped_at(dev, wanted, shown):
     """True when the controller is known to keep `wanted` at `shown` for this zone: sending
     `wanted` again would change nothing."""
     try:
-        clamp = _CLAMPED.get(int(dev.id))
+        clamp = _clamp_record(int(dev.id), shown)
     except (TypeError, ValueError, AttributeError):
         return False
     return (clamp is not None
@@ -986,15 +1053,16 @@ def _clamped_at(dev, wanted, shown):
 
 
 def _announce_clamp(room, dev, log_buffer=None):
-    """Say once per room and temperature that the controller caps this room's setting
+    """Say once per zone and temperature that the controller caps this room's setting
     at the zone's own maximum."""
     try:
-        clamp = _CLAMPED.get(int(dev.id))
+        dev_id = int(dev.id)
+        clamp  = _clamp_record(dev_id, dev.states.get("setpointHeat"))
     except (TypeError, ValueError, AttributeError):
         return
-    if clamp is None or _CLAMP_ANNOUNCED.get(room) == clamp:
+    if clamp is None or _CLAMP_ANNOUNCED.get(dev_id) == clamp:
         return
-    _CLAMP_ANNOUNCED[room] = clamp
+    _CLAMP_ANNOUNCED[dev_id] = clamp
     sent_value, shown = clamp
     _log(f"Evohome holds the {room} radiator at no more than {shown:g} degrees, so "
          f"{sent_value:g} could not be set.", log_buffer=log_buffer)

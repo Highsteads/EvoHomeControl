@@ -5,7 +5,7 @@
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
 # Date:        07-12-2026 UK
-# Version:     1.35.5
+# Version:     1.35.6
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -237,7 +237,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.5"
+PLUGIN_VERSION  = "1.35.6"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -770,9 +770,10 @@ class Plugin(indigo.PluginBase):
         self.store["en_suite_window_warned"]         = None
 
         # The spell of refused radiator settings (audit of batch A2, N3): the spell start
-        # its Pushover went for, and what was last saved about it.
+        # its Pushover went for, and what was last saved about it (start, alert, latest
+        # refusal).
         self.store["refusal_alert_for"] = None
-        self.store["refusal_saved"]     = (None, None)
+        self.store["refusal_saved"]     = (None, None, None)
 
         # Per-room setpoint + message cache (replaces _last_setpoints/_last_messages globals)
         self.store["last_setpoints"] = {}  # {room_name: float}
@@ -1180,10 +1181,21 @@ class Plugin(indigo.PluginBase):
         any reason, and one when settings are accepted again (audit of batch A2, N3). A
         refused timed setting sends nothing at all, so the rooms lapse to the Evohome
         controller's own timetable and nothing else said so. Sent once per spell: the
-        spell's start and whether its alert went are saved, so a restart repeats neither."""
+        spell's start and whether its alert went are saved, so a restart repeats neither.
+
+        A spell whose alert has not gone ends quietly once nothing has been refused for
+        heating_logic.REFUSAL_LAPSE_SECS (audit of batch A3, N3): no all-clear is owed for
+        an alert never sent. Once the alert has gone, only an accepted setting ends the
+        spell, with its all-clear."""
         now = time.time() if now is None else float(now)
         since, reason = heating_logic.refusal_spell()
         alerted = self.store.get("refusal_alert_for")
+        if since is not None and alerted != since:
+            latest = heating_logic.refusal_latest()
+            latest = since if latest is None else latest
+            if now - latest > heating_logic.REFUSAL_LAPSE_SECS:
+                heating_logic.end_refusal_spell()
+                since, reason = None, None
         if since is None:
             if alerted is not None:
                 self.store["refusal_alert_for"] = None
@@ -1204,8 +1216,8 @@ class Plugin(indigo.PluginBase):
                 f"controller's own timetable, which holds the same plans, but open "
                 f"windows, Away and boost no longer change them. Check that the RAMSES "
                 f"ESP plugin is running and its gateway is connected.", level="WARNING")
-        saved = (since, self.store.get("refusal_alert_for"))
-        if saved != self.store.get("refusal_saved", (None, None)):
+        saved = (since, self.store.get("refusal_alert_for"), heating_logic.refusal_latest())
+        if saved != self.store.get("refusal_saved", (None, None, None)):
             self.store["refusal_saved"] = saved
             self._save_state()
 
@@ -3676,13 +3688,15 @@ class Plugin(indigo.PluginBase):
         """The spell of refused radiator settings, so a restart neither forgets it nor
         sends its Pushover again (audit of batch A2, N3). A start that is not a moment
         in the past is dropped."""
-        heating_logic.restore_refusal_spell(st.get("refusal_since"), st.get("refusal_reason"))
+        heating_logic.restore_refusal_spell(st.get("refusal_since"), st.get("refusal_reason"),
+                                            st.get("refusal_latest"))
         since, _ = heating_logic.refusal_spell()
         alerted  = st.get("refusal_alert_for")
         if (since is not None and isinstance(alerted, (int, float))
                 and not isinstance(alerted, bool) and float(alerted) == since):
             self.store["refusal_alert_for"] = since
-        self.store["refusal_saved"] = (since, self.store.get("refusal_alert_for"))
+        self.store["refusal_saved"] = (since, self.store.get("refusal_alert_for"),
+                                       heating_logic.refusal_latest())
 
     def _restore_page_records(self, st):
         """The two records the Heating page reads from plugin_state.json: the rooms held
@@ -3799,6 +3813,7 @@ class Plugin(indigo.PluginBase):
             "timetable_alert_key":          self.store.get("timetable_alert_key", ""),
             "refusal_since":                heating_logic.refusal_spell()[0],
             "refusal_reason":               heating_logic.refusal_spell()[1],
+            "refusal_latest":               heating_logic.refusal_latest(),
             "refusal_alert_for":            self.store.get("refusal_alert_for"),
             "en_suite_drying_active":          self.store.get("en_suite_drying_active", False),
             "en_suite_drying_cancelled_date":  self.store.get("en_suite_drying_cancelled_date"),

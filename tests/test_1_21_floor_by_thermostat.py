@@ -27,7 +27,7 @@ class TestTheHeatingCheckCatchesUp(unittest.TestCase):
     _heating = _F._heating
     ON       = _F.ON
 
-    def _cycle(self, morning=True):
+    def _cycle(self, morning=True, away=False):
         _indigo.devices[hl.DEV_EN_SUITE_ID] = FakeDevice({
             "temperatureInput1": "17.0", "setpointHeat": "15.0",
             "zoneMode": "temporary override", "lastSeen": house_ago(1)})
@@ -38,7 +38,7 @@ class TestTheHeatingCheckCatchesUp(unittest.TestCase):
             floor_heat_device=hl.DEV_EN_SUITE_FLOOR_THERMOSTAT_ID,
             floor_heat_restore_enabled=morning,
             ha_device_id=hl.DEV_EN_SUITE_ID, current_hour=7, current_minute=5,
-            current_outdoor_temp=5.0,
+            current_outdoor_temp=5.0, is_away=away,
             last_setpoints={}, last_messages={}, log_buffer=[], changes_buffer=[],
             overheat_monitor=None,
         )
@@ -58,6 +58,17 @@ class TestTheHeatingCheckCatchesUp(unittest.TestCase):
 
     def test_outside_the_morning_the_cycle_does_not_turn_it_on(self):
         self.assertEqual(self._cycle(morning=False), [])
+
+    def test_during_away_the_cycle_does_not_turn_it_on(self):
+        """Away keeps the floor off, as plugin.py's interlock does: the second chance
+        must not send Heat while Away is on (review 07-12-2026, finding 47)."""
+        calls = self._cycle(away=True)
+        self.assertNotIn(("mode", _indigo.kHvacMode.Heat), calls)
+        self.assertNotIn(("on", hl.DEV_EN_SUITE_FLOOR_HEAT_ID), calls)
+        # The radiator's Away setting is 14 too, so the floor's setpoint is told by the
+        # Heat command that always goes with it.
+        self.sw.calls.clear()
+        self.assertEqual(self._cycle(), self.ON, "the same cycle without Away does send")
 
 
 class TestTheSummerShutOff(unittest.TestCase):

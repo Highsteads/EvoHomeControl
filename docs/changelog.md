@@ -7,7 +7,19 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.6 - 7 December 2026
+
+Heating deep review, batch A4, from the audit of 1.35.5. That version was held at its audit and never installed, so 1.35.6 carries all of its changes as well as these.
+
+- A late report of an earlier setting no longer makes the plugin think Evohome is holding a room down, so a boost straight after an hourly renewal is no longer held back for up to an hour.
+- A room that Evohome holds below the temperature sent is recognised for up to two minutes after the send instead of 15 seconds, and stops being treated as held once it shows the temperature sent or is set to another one.
+- A single refused setting with nothing refused after it for an hour and a half no longer leads to a "cannot reach the radiators" Pushover two hours later.
+- If the outdoor reading keeps dropping out, the warning about using the fallback temperature now comes at most once every 30 minutes.
+- New tests cover a cap recognised after a restart, a cap seen through the hand-change check, the floor heating staying off during Away, and a sensor with no time of its own.
+
 ## 1.35.5 - 7 December 2026
+
+This version was held at its audit and never installed. Its changes shipped in 1.35.6.
 
 Heating deep review, batch A3: the weather report, the En Suite floor and drying, the timetable check, the settings dialog, what survives a restart, and the notes from the audits of the first two batches.
 

@@ -101,7 +101,7 @@ def _fresh_heating_records():
                 record.clear()
         spell = getattr(hl_mod, "_REFUSAL_SPELL", None)
         if isinstance(spell, dict):
-            spell.update({"since": None, "reason": None})
+            spell.update({"since": None, "reason": None, "latest": None})
         floor = getattr(hl_mod, "_FLOOR", None)
         if isinstance(floor, dict):
             floor.update({"off_wanted": None, "off_tries": 0})
