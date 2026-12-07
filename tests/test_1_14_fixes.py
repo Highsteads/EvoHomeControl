@@ -226,11 +226,13 @@ class TestAway(_Rooms):
         # Plans of 19, 20 and 22, not 18 (A11 and A12, A10 audit T1 and A11 audit T2): 18 less
         # 4 is 14, the Away figure, so a both-out that set a flat 14 passed, and one plan alone
         # let a flat figure or a floor pass. Three plans pin plan less 4. Message 13 is both-out's own.
+        # The 4 is written out (A13, A12 audit T1): the guide promises four degrees, and an
+        # expected figure built from BOTH_OUT_OFFSET would follow any change to it.
         for plan in (19.0, 20.0, 22.0):
             self.written = []
             msg = self._room(is_both_out=True, room_schedule=[plan] * 24)
-            self.assertEqual(self.written, [plan + hl.BOTH_OUT_OFFSET], plan)
-            self.assertNotEqual(plan + hl.BOTH_OUT_OFFSET, hl.AWAY_TEMP)
+            self.assertEqual(self.written, [plan - 4.0], plan)
+            self.assertNotEqual(plan - 4.0, hl.AWAY_TEMP)
             self.assertEqual(msg, 13, plan)
 
 
