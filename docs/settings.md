@@ -67,8 +67,8 @@ The floor goes off at 10am or when the window is opened. The [En Suite](en-suite
 | Setting | What it does |
 |---|---|
 | **Enable summer shut-off** | Ticked to start with. Holds every radiator at 8 degrees and the En Suite underfloor heating off between the two dates below. |
-| **Shut-off starts — month** and **day** | The first day the house goes off. 1 June to start with. |
-| **Heating returns — month** and **day** | The day heating comes back on. 30 September to start with, which means off to 29 September and heating from 30 September. |
+| **Shut-off starts, month** and **day** | The first day the house goes off. 1 June to start with. |
+| **Heating returns, month** and **day** | The day heating comes back on. 30 September to start with, which means off to 29 September and heating from 30 September. |
 
 The [summer shut-off](summer-shut-off.md) page explains it in full.
 

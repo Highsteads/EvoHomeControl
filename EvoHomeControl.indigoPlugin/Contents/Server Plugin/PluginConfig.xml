@@ -25,7 +25,7 @@
         <Label>WEATHER SOURCE</Label>
     </Field>
     <Field id="weatherBypass" type="checkbox" defaultValue="false">
-        <Label>Force OWM temperature (bypass Ecowitt — enable when Ecowitt is unavailable):</Label>
+        <Label>Force OWM temperature (bypass Ecowitt, for when Ecowitt is unavailable):</Label>
     </Field>
     <Field id="ecowittDeviceId" type="textfield" defaultValue=""
            visibleBindingId="weatherBypass" visibleBindingValue="false">
@@ -149,7 +149,7 @@
     </Field>
     <Field id="summerOffStartMonth" type="menu" defaultValue="6"
            visibleBindingId="summerLockoutEnabled" visibleBindingValue="true">
-        <Label>Shut-off starts — month:</Label>
+        <Label>Shut-off starts, month:</Label>
         <List>
             <Option value="1">January</Option>
             <Option value="2">February</Option>
@@ -167,7 +167,7 @@
     </Field>
     <Field id="summerOffStartDay" type="menu" defaultValue="1"
            visibleBindingId="summerLockoutEnabled" visibleBindingValue="true">
-        <Label>Shut-off starts — day:</Label>
+        <Label>Shut-off starts, day:</Label>
         <List>
             <Option value="1">1</Option><Option value="2">2</Option><Option value="3">3</Option>
             <Option value="4">4</Option><Option value="5">5</Option><Option value="6">6</Option>
@@ -184,7 +184,7 @@
     </Field>
     <Field id="summerOnMonth" type="menu" defaultValue="9"
            visibleBindingId="summerLockoutEnabled" visibleBindingValue="true">
-        <Label>Heating returns — month:</Label>
+        <Label>Heating returns, month:</Label>
         <List>
             <Option value="1">January</Option>
             <Option value="2">February</Option>
@@ -202,7 +202,7 @@
     </Field>
     <Field id="summerOnDay" type="menu" defaultValue="30"
            visibleBindingId="summerLockoutEnabled" visibleBindingValue="true">
-        <Label>Heating returns — day:</Label>
+        <Label>Heating returns, day:</Label>
         <List>
             <Option value="1">1</Option><Option value="2">2</Option><Option value="3">3</Option>
             <Option value="4">4</Option><Option value="5">5</Option><Option value="6">6</Option>
@@ -219,7 +219,7 @@
     </Field>
     <Field id="lbl_summer_note" type="label"
            visibleBindingId="summerLockoutEnabled" visibleBindingValue="true">
-        <Label>The "returns" date is the day heating comes back on — e.g. 30 September means off 1 June to 29 September inclusive, normal heating from 30 September.</Label>
+        <Label>The "returns" date is the day heating comes back on. For example, 30 September means off 1 June to 29 September inclusive, normal heating from 30 September.</Label>
     </Field>
 
     <Field id="sep_drying" type="separator"/>

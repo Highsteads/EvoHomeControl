@@ -5,7 +5,7 @@
         <Name>Heating Controller</Name>
         <ConfigUI>
             <Field id="info" type="label">
-                <Label>Monitors and controls all 12 Evohome TRV zones. Managed automatically by the plugin — no configuration required here.</Label>
+                <Label>Monitors and controls all 12 Evohome TRV zones. Managed automatically by the plugin, so there is nothing to set here.</Label>
             </Field>
         </ConfigUI>
         <States>

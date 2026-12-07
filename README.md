@@ -2,7 +2,7 @@
 
 **Runs a Honeywell Evohome house room by room from Indigo, around the clock, with no cloud involved.**
 
-**Version:** 1.35.7 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
+**Version:** 1.35.8 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
 
 **[Read the full guide](https://highsteads.github.io/EvoHomeControl/)** — setting up, how each room's temperature is decided, and what to do when something goes wrong.
 
@@ -47,6 +47,8 @@ It needs:
 The [full guide](https://highsteads.github.io/EvoHomeControl/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.35.8** - The Set Away Mode action now says what Away really does, 14 degrees, or 16 when it is below 3 degrees outside, and the dialog labels are plain text.
 
 **v1.35.7** - The fifth batch of fixes from the heating review. A lower temperature set on a valve or the controller just after the plugin's own setting is always treated as a change by hand again, so a shut Conservatory door wins as it should, and the quiet weather-source lines are written only while debug logging is on.
 
