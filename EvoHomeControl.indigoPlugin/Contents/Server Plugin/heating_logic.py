@@ -98,13 +98,16 @@ ROOM_CONTACTS = {
 }
 
 # A window or door sensor not heard from for this long is not trusted (review 07-12-2026,
-# findings 7 and 116). Measured 29-11 to 04-12-2026 on the Living Room left window (an
-# Aqara MCCGQ14LM): the longest gap between check-ins was 2.6 hours and the usual one 0.9,
-# so six hours is well clear of a healthy sensor. Past it the reading is unknown: never
+# findings 7 and 116). 13 hours is the limit the house's own scripts already use for a
+# silent sensor. The slowest contact sensors here, the Tuya SNTZ007s, check in about every
+# 4 hours 8 minutes when nothing moves, so 13 hours allows three missed check-ins. (An Aqara
+# MCCGQ14LM checks in far more often: on the Living Room left window, 29-11 to 04-12-2026,
+# the longest gap was 2.6 hours.) Six hours, the first choice, would have called a healthy
+# SNTZ007 silent after one missed check-in. Past the limit the reading is unknown: never
 # open, so a dead sensor cannot park a room at 8 for ever, and never a positive shut, so it
 # cannot drive the Conservatory's shut-door rule. The age comes from zigbee2mqtt's
 # last_seen (the lastSeen state); a sensor without one is judged on its other states.
-CONTACT_SILENT_HOURS = 6.0
+CONTACT_SILENT_HOURS = 13.0
 
 # Radiators — RAMSES ESP thermostat devices (zone index in comment)
 DEV_BATHROOM_ID            = 1886011292  # Zone  5

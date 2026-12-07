@@ -3,7 +3,7 @@
 # Filename:    test_contact_reading.py
 # Description: Every window and door contact is read through one reader that answers
 #              open, shut or unknown. A sensor that is missing, disabled, offline or has
-#              not reported for more than six hours is unknown: never open, so it cannot
+#              not reported for more than 13 hours is unknown: never open, so it cannot
 #              park a room at 8 degrees for ever, and never a positive shut, so it cannot
 #              drive the Conservatory's shut-door rule. The En Suite floor stays off while
 #              its window cannot be read. No Indigo server is needed.
@@ -84,15 +84,22 @@ def test_a_reading_that_cannot_be_trusted_is_unknown(hl, devices, make, why):
     assert hl.contact_reading(SENSOR) == ("unknown", why)
 
 
-def test_a_sensor_silent_for_more_than_six_hours_is_unknown(hl, devices):
-    devices[SENSOR] = Dev(contact=False, lastSeen=_london_ago(7))
-    assert hl.contact_reading(SENSOR) == ("unknown", "has not reported for 7 hours")
+def test_a_sensor_silent_for_more_than_13_hours_is_unknown(hl, devices):
+    devices[SENSOR] = Dev(contact=False, lastSeen=_london_ago(14))
+    assert hl.contact_reading(SENSOR) == ("unknown", "has not reported for 14 hours")
 
 
-def test_a_sensor_heard_from_inside_six_hours_is_read(hl, devices):
-    """The longest measured gap between a healthy sensor's check-ins was 2.6 hours."""
-    devices[SENSOR] = Dev(contact=False, lastSeen=_london_ago(5))
+def test_a_sensor_heard_from_inside_13_hours_is_read(hl, devices):
+    """The slowest sensors here, the Tuya SNTZ007s, check in about every 4 hours 8 minutes
+    when nothing moves. Twelve hours of quiet is three of those and is still a reading."""
+    devices[SENSOR] = Dev(contact=False, lastSeen=_london_ago(12))
     assert hl.contact_reading(SENSOR) == ("open", None)
+
+
+def test_the_silence_limit_allows_three_missed_sntz007_check_ins(hl):
+    """Six hours, the first choice, called a healthy SNTZ007 silent after one missed
+    check-in (audit of batch A1, 07-12-2026)."""
+    assert hl.CONTACT_SILENT_HOURS >= 3 * (4 + 8 / 60)
 
 
 def test_days_of_silence_are_said_in_days(hl, devices):
@@ -101,12 +108,12 @@ def test_days_of_silence_are_said_in_days(hl, devices):
 
 
 @pytest.mark.parametrize("seen,now,expected", [
-    # Spring: 00:30 GMT to 07:00 BST is five and a half real hours, not six and a half.
-    ("2026-03-29 00:30:00", datetime(2026, 3, 29, 6, 0, tzinfo=timezone.utc), "open"),
-    # Autumn: 01:30 happens twice; the later one is 5 h 50 m before 07:20 GMT.
-    ("2026-10-25 01:30:00", datetime(2026, 10, 25, 7, 20, tzinfo=timezone.utc), "open"),
-    # ...and 6 h 10 m before 07:40 GMT, which is past the limit.
-    ("2026-10-25 01:30:00", datetime(2026, 10, 25, 7, 40, tzinfo=timezone.utc), "unknown"),
+    # Spring: 00:30 GMT to 14:00 BST is twelve and a half real hours, not thirteen and a half.
+    ("2026-03-29 00:30:00", datetime(2026, 3, 29, 13, 0, tzinfo=timezone.utc), "open"),
+    # Autumn: 01:30 happens twice; the later one is 12 h 50 m before 14:20 GMT.
+    ("2026-10-25 01:30:00", datetime(2026, 10, 25, 14, 20, tzinfo=timezone.utc), "open"),
+    # ...and 13 h 10 m before 14:40 GMT, which is past the limit.
+    ("2026-10-25 01:30:00", datetime(2026, 10, 25, 14, 40, tzinfo=timezone.utc), "unknown"),
 ], ids=["spring", "autumn-inside", "autumn-past"])
 def test_silence_is_counted_in_real_hours_across_the_clock_change(hl, devices, seen, now,
                                                                   expected):
@@ -206,19 +213,19 @@ def test_an_open_window_still_turns_the_radiator_off(hl, devices, rooms):
 def test_a_window_sensor_gone_silent_no_longer_parks_the_room_at_eight(hl, devices, rooms):
     """Findings 7 and 116: the last reading of a dead sensor was trusted for ever."""
     _zone(hl, devices, hl.DEV_BEDROOM_2_ID)
-    devices[hl.DEV_BEDROOM_2_WINDOW_ID] = Dev(contact=False, lastSeen=_london_ago(7))
+    devices[hl.DEV_BEDROOM_2_WINDOW_ID] = Dev(contact=False, lastSeen=_london_ago(14))
     _bedroom(hl)
     assert rooms.sent == [(hl.DEV_BEDROOM_2_ID, PLAN)]
 
 
 def test_an_unknown_window_is_said_once_and_its_return_once(hl, devices, rooms):
     _zone(hl, devices, hl.DEV_BEDROOM_2_ID)
-    window = Dev(contact=True, lastSeen=_london_ago(7))
+    window = Dev(contact=True, lastSeen=_london_ago(14))
     devices[hl.DEV_BEDROOM_2_WINDOW_ID] = window
     for _ in range(3):
         _bedroom(hl)
     said = [msg for msg, level in rooms.lines if level == "WARNING"]
-    assert said == ["Bedroom 2: its window sensor has not reported for 7 hours. Until it "
+    assert said == ["Bedroom 2: its window sensor has not reported for 14 hours. Until it "
                     "reports again the heating treats the window as shut, so an open window "
                     "would not turn the radiator down."]
     window.states["lastSeen"] = _london_ago(0)
@@ -372,7 +379,7 @@ def _at(plugin_mod, hour):
 
 def test_six_am_with_an_unreadable_window_starts_the_radiator_but_not_the_floor(
         hl, plugin_mod, devices, floor):
-    devices[hl.DEV_EN_SUITE_WINDOW_ID] = Dev(contact=True, lastSeen=_london_ago(8))
+    devices[hl.DEV_EN_SUITE_WINDOW_ID] = Dev(contact=True, lastSeen=_london_ago(14))
     devices[hl.DEV_EN_SUITE_FLOOR_THERMOSTAT_ID].states.update(
         hvacOperationModeIsHeat=False, hvacOperationModeIsOff=True)
     floor.p.store["en_suite_morning_active"] = False

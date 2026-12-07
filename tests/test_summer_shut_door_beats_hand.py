@@ -89,6 +89,6 @@ def test_with_the_door_open_the_hand_change_keeps_its_hour(summer):
 
 
 def test_a_door_that_cannot_be_read_is_not_taken_as_shut(summer):
-    summer.door(contact=True, availability="online", lastSeen=_london_ago(7 * 3600))
+    summer.door(contact=True, availability="online", lastSeen=_london_ago(14 * 3600))
     summer.p._apply_summer_off()
     assert summer.sent == []

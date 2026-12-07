@@ -66,7 +66,7 @@ The RAMSES ESP plugin has no temperature reading for that radiator. The plugin d
 
 ## The log says a window or door sensor has not reported, is offline or has never said whether it is open
 
-The plugin cannot trust that sensor, so it does not take its window or door as open, and the room keeps its heating as if it were shut. For the Conservatory's sliding door the room follows its plan, neither held at 12 degrees for a shut door nor boosted for an open one. Check the sensor's battery and that zigbee2mqtt can see it. The Event Log says when it reports again. A sensor is not trusted once it has not been heard from for six hours. Most window sensors check in every hour or so even when nothing moves, but one that only reports when it opens or shuts would be counted as not reporting after six quiet hours.
+The plugin cannot trust that sensor, so it does not take its window or door as open, and the room keeps its heating as if it were shut. For the Conservatory's sliding door the room follows its plan, neither held at 12 degrees for a shut door nor boosted for an open one. Check the sensor's battery and that zigbee2mqtt can see it. The Event Log says when it reports again. A sensor is not trusted once it has not been heard from for 13 hours. Most window sensors check in every few hours even when nothing moves, and 13 hours lets a slow one miss a few check-ins, but one that only reports when it opens or shuts would be counted as not reporting after 13 quiet hours.
 
 ## The log says the En Suite floor heating is kept off until the window sensor reports again
 

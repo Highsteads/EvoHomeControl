@@ -14,7 +14,7 @@ Fixes from the heating deep review of 7 December 2026 (batch A1, 30 findings).
 - After Cancel Timed Boost, a room changed by hand keeps the change for its hour and then follows its plan. Away, the Boost variable, a new boost or an open window now end or beat the 12-degree cancel hold. Cancel with no boost running changes nothing and says so, and in summer shut-off or Away it sets nothing.
 - A cancel setting that Evohome refuses is reported once, and so is its recovery.
 - A room whose temperature reading is missing or out of date follows its plan with no overheat cut, and the warning says so once.
-- A window or door sensor that is offline, disabled or silent for more than six hours counts as shut for the radiators, so it can no longer hold a room at 8 for ever. Each room warns once and says when the sensor is back. The Conservatory's sliding-door rules and the En Suite floor need a real shut reading, so the floor stays off while its window sensor cannot be read.
+- A window or door sensor that is offline, disabled or silent for more than 13 hours counts as shut for the radiators, so it can no longer hold a room at 8 for ever. Each room warns once and says when the sensor is back. The Conservatory's sliding-door rules and the En Suite floor need a real shut reading, so the floor stays off while its window sensor cannot be read.
 - When the Conservatory overheats with its door shut it is set to 12, not 14. In summer shut-off a shut sliding door beats a hand change and puts it back to 8.
 - A late echo of the plugin's own earlier setting is no longer held for an hour as if somebody had changed it by hand.
 - A heating cycle that fails is logged once with its traceback and tried again at the normal interval, and its recovery is logged.
