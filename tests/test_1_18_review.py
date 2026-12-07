@@ -73,6 +73,7 @@ import heating_logic as hl        # noqa: E402
 import overheat_monitor as om     # noqa: E402
 import plugin as plugin_mod       # noqa: E402
 import weather as wx              # noqa: E402
+from house_clock import house_ago   # noqa: E402
 
 _PLUGIN = plugin_mod.__name__
 BST = timezone(timedelta(hours=1))
@@ -80,7 +81,8 @@ GMT = timezone.utc
 
 
 def _stamp(minutes_ago):
-    return (datetime.now() - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M:%S")
+    """A zone time, on the house clock as RAMSES ESP gives it."""
+    return house_ago(minutes_ago)
 
 
 # ===========================================================================
@@ -115,9 +117,11 @@ class TestTemperatureAge(unittest.TestCase):
             log_buffer=[], changes_buffer=[], overheat_monitor=None)
 
     def test_an_old_temperature_is_not_made_fresh_by_setpoint_reports(self):
+        # A three-hour-old 25 degC must not be acted on: no overheat cut, the room gets
+        # its plan (review 07-12-2026, findings 9 and 36: it used to be skipped).
         self._run({"temperatureInput1": "25.0", "lastSeen": _stamp(0),
                    "temperatureSeen": _stamp(180)})
-        self.assertEqual(self.written, [], "a three-hour-old 25 degC must not be acted on")
+        self.assertEqual(self.written, [18.0], "a three-hour-old 25 degC must not be acted on")
 
     def test_a_fresh_temperature_is_used(self):
         self._run({"temperatureInput1": "15.0", "lastSeen": _stamp(0),
@@ -127,19 +131,22 @@ class TestTemperatureAge(unittest.TestCase):
     def test_a_temperature_never_reported_is_not_a_temperature(self):
         """RAMSES starts a new zone at 0 with a blank temperatureSeen."""
         self._run({"temperatureInput1": 0.0, "lastSeen": _stamp(0), "temperatureSeen": ""})
-        self.assertEqual(self.written, [])
+        self.assertEqual(self.written, [18.0])
+        self.assertEqual(hl._ZONE_STALE_LATCH.get("Conservatory"), "stale")
 
     def test_an_older_ramses_without_the_state_still_uses_last_seen(self):
-        self._run({"temperatureInput1": "15.0", "lastSeen": _stamp(2)})
-        self.assertEqual(len(self.written), 1)
+        # Fresh, a 25 degC room is cut back; three hours old, it gets its plan.
+        self._run({"temperatureInput1": "25.0", "lastSeen": _stamp(2)})
+        self.assertEqual(self.written, [12.0])
         hl._ZONE_STALE_LATCH.clear()
         self.written.clear()
-        self._run({"temperatureInput1": "15.0", "lastSeen": _stamp(180)})
-        self.assertEqual(self.written, [])
+        self._run({"temperatureInput1": "25.0", "lastSeen": _stamp(180)})
+        self.assertEqual(self.written, [18.0])
 
     def test_a_missing_temperature_state_is_not_zero(self):
         self._run({"lastSeen": _stamp(0), "temperatureSeen": _stamp(0)})
-        self.assertEqual(self.written, [])
+        self.assertEqual(self.written, [18.0])
+        self.assertEqual(hl._ZONE_STALE_LATCH.get("Conservatory"), "missing")
 
     def test_a_genuine_zero_is_still_a_reading(self):
         self.assertEqual(hl.zone_reading_age_minutes(types.SimpleNamespace(

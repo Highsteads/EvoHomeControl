@@ -76,6 +76,7 @@ import heating_logic as hl            # noqa: E402
 import overheat_monitor as om         # noqa: E402
 import weather as wx                  # noqa: E402
 import plugin as plugin_mod           # noqa: E402
+from house_clock import house_ago       # noqa: E402
 
 _PLUGIN = plugin_mod.__name__
 _FMT    = "%Y-%m-%d %H:%M:%S"
@@ -89,6 +90,8 @@ class FakeDevice:
 
 
 def _ago(minutes):
+    """The Mac's own clock, as the Ecowitt plugin writes its lastUpdate. Zone times are
+    on the house clock: house_clock.house_ago."""
     return (datetime.now() - timedelta(minutes=minutes)).strftime(_FMT)
 
 
@@ -226,7 +229,7 @@ class TestZoneReadingAge(unittest.TestCase):
         _indigo.thermostat = types.SimpleNamespace(
             setHeatSetpoint=lambda dev, value=None: self.written.append(value))
         self.rad = FakeDevice({"temperatureInput1": "18.0", "setpointHeat": "15.0",
-                               "zoneMode": "permanent override", "lastSeen": _ago(3)})
+                               "zoneMode": "permanent override", "lastSeen": house_ago(3)})
         _indigo.devices[hl.DEV_BEDROOM_2_ID] = self.rad
 
     def tearDown(self):
@@ -247,10 +250,13 @@ class TestZoneReadingAge(unittest.TestCase):
         self._run()
         self.assertEqual(self.written, [20.0])
 
-    def test_a_zone_not_heard_from_for_an_hour_is_left_alone(self):
-        self.rad.states["lastSeen"] = _ago(60)
+    def test_a_zone_not_heard_from_for_an_hour_follows_its_plan(self):
+        # Its old 25 degC is not used, so no overheat cut: the room gets its plan
+        # (review 07-12-2026, findings 9 and 36: the zone used to be skipped).
+        self.rad.states["lastSeen"] = house_ago(60)
+        self.rad.states["temperatureInput1"] = "25.0"
         self._run()
-        self.assertEqual(self.written, [])
+        self.assertEqual(self.written, [20.0])
 
     def test_a_zone_with_no_lastseen_state_is_still_controlled(self):
         del self.rad.states["lastSeen"]
@@ -258,17 +264,17 @@ class TestZoneReadingAge(unittest.TestCase):
         self.assertEqual(self.written, [20.0])
 
     def test_it_warns_once_when_the_zone_goes_quiet_and_once_when_it_returns(self):
-        self.rad.states["lastSeen"] = _ago(60)
+        self.rad.states["lastSeen"] = house_ago(60)
         with mock.patch.object(hl, "_log") as log:
             self._run()
             self._run()
             self._run()
             warnings = [c for c in log.call_args_list if c.kwargs.get("level") == "WARNING"]
             self.assertEqual(len(warnings), 1)
-            self.rad.states["lastSeen"] = _ago(1)
+            self.rad.states["lastSeen"] = house_ago(1)
             self._run()
             self.assertTrue(any("reporting again" in c.args[0] for c in log.call_args_list))
-        self.assertEqual(self.written, [20.0])
+        self.assertEqual(self.written, [20.0] * 4)
 
 
 # ===========================================================================
@@ -295,6 +301,11 @@ class TestEnSuiteFloorHeating(unittest.TestCase):
         self.therm.id = hl.DEV_EN_SUITE_FLOOR_THERMOSTAT_ID
         _indigo.devices[hl.DEV_EN_SUITE_FLOOR_HEAT_ID]       = self.switch
         _indigo.devices[hl.DEV_EN_SUITE_FLOOR_THERMOSTAT_ID] = self.therm
+        # The En Suite window, shut and reporting: the floor heats only on a positive
+        # shut reading (review 07-12-2026, finding 58).
+        self.window = FakeDevice({"contact": True})
+        self.window.id = hl.DEV_EN_SUITE_WINDOW_ID
+        _indigo.devices[hl.DEV_EN_SUITE_WINDOW_ID] = self.window
         hl._FLOOR["off_sent_at"] = 0.0
 
     def tearDown(self):
@@ -412,7 +423,7 @@ class TestEnSuiteFloorHeating(unittest.TestCase):
     def test_an_open_window_switches_the_floor_off_even_with_away_on(self):
         _indigo.devices[hl.DEV_EN_SUITE_ID] = FakeDevice({
             "temperatureInput1": "18.0", "setpointHeat": "15.0",
-            "zoneMode": "permanent override", "lastSeen": _ago(1)})
+            "zoneMode": "permanent override", "lastSeen": house_ago(1)})
         _indigo.devices[hl.DEV_EN_SUITE_WINDOW_ID]    = FakeDevice({"contact": False})
         self._heating()
         hl.process_room_temperature(

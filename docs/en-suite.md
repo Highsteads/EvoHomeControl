@@ -11,10 +11,11 @@ The En Suite has a radiator and electric underfloor heating, and two rules of it
 
 This runs every morning outside the [summer shut-off](summer-shut-off.md), whatever the weather.
 
-- **At 6am** the radiator is set to **22 degrees** and the underfloor heating thermostat is set to heat to 14 degrees, enough to take the chill off the tiles. The floor's start time and temperature are both [settings](settings.md); with an earlier start the floor alone comes on first, and is switched off at 6am if the morning does not start. If the plugin starts later than 6am, the schedule starts then instead.
+- **At 6am** the radiator is set to **22 degrees** and the underfloor heating thermostat is set to heat to 14 degrees, enough to take the chill off the tiles. The floor's start time and temperature are both [settings](settings.md). With an earlier start the floor alone comes on first, and is switched off at 6am if the morning does not start. If the plugin starts later than 6am, the schedule starts then instead.
 - **Opening the window ends it for the day.** I take opening the window to mean the shower is over. Within 30 seconds the underfloor heating is switched off and the radiator goes down to 8 degrees, even if somebody has set it by hand. After that the room follows its normal plan. If the window is already open at 6am, the morning waits and starts once the window is shut.
 - **At 10am** it ends, and the underfloor heating thermostat is turned off. If the plugin was not running at 10am, it turns it off as soon as it starts again.
 - **Away mode** stops it. The morning does not start while away mode is on, and one already running ends within 30 seconds of away mode being switched on, with the underfloor heating switched off. If away mode is switched off before 10am, the morning starts then.
+- **The floor needs a window sensor it can read.** If the window sensor is missing from Indigo, switched off, reported offline by zigbee2mqtt, or has not been heard from for six hours or has never reported, the plugin cannot see an open window. It keeps the underfloor heating off until the sensor reports, and says so once in the Event Log, and again when it does. The radiator morning still runs, as every room's radiator does with a sensor the plugin cannot read, and the floor's early start waits for a sensor that says the window is shut.
 
 ### Mild mornings
 
@@ -65,9 +66,9 @@ The radiator then goes back to what the rest of the house is doing, which during
 
 ### The window sensor
 
-The drying run needs to be sure the window is shut. If its sensor is missing from Indigo, disabled, reported offline by zigbee2mqtt, owned by a plugin that is stopped, or has never reported open or shut, a run does not start, and one that is going stops. The Event Log says why, once, rather than every 30 seconds. It reads the contact state that zigbee2mqtt window sensors report, so a sensor of another kind counts as one that has never reported.
+The drying run needs to be sure the window is shut. If its sensor is missing from Indigo, disabled, reported offline by zigbee2mqtt, owned by a plugin that is stopped, has not been heard from for six hours, or has never reported open or shut, a run does not start, and one that is going stops. The Event Log says why, once, rather than every 30 seconds. It reads the contact state that zigbee2mqtt window sensors report, or the open or closed state Indigo shows for a sensor of another kind.
 
-This is stricter than the rest of the plugin, which treats a sensor it cannot read as shut. Holding a radiator warm into an open window for five hours costs more than a damp towel.
+This is stricter than the radiators in the rest of the house, which treat a sensor they cannot read as shut. Holding a radiator warm into an open window for five hours costs more than a damp towel. The underfloor heating is just as strict, as the morning schedule above says.
 
 ### Humidity
 

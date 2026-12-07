@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 from test_timed_overrides import FakeZone, _Base, _indigo, hl, plugin_mod
+from house_clock import house_now
 
 _STAMP  = "%Y-%m-%d %H:%M:%S"
 TARGETS = {"Dining Room": 22.0, "Conservatory": 22.0}
@@ -114,26 +115,26 @@ class TestATimedBoostHoldsItsTemperature(_Base):
         return zone
 
     def test_a_setting_made_by_hand_before_the_boost_is_replaced(self):
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=10)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=10)
         zone = self._by_hand(self._zone(19.0), made)
         since = time.time() - 60
         self.assertEqual(self._run(zone, since=since), (22.0, 12))
 
     def test_a_setting_made_by_hand_during_the_boost_is_left_alone(self):
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=2)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=2)
         zone = self._by_hand(self._zone(19.0), made)
         since = time.time() - 600
         self.assertEqual(self._run(zone, since=since), (None, None))
 
     def test_with_no_start_time_the_hold_stands(self):
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=10)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=10)
         zone = self._by_hand(self._zone(19.0), made)
         self.assertEqual(self._run(zone, since=None), (None, None))
         self.assertFalse(hl.hand_set_before(zone, "soon"))
         self.assertFalse(hl.hand_set_before(zone, 0))
 
     def test_the_list_of_held_rooms_leaves_out_what_the_boost_replaced(self):
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=10)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=10)
         before, during = FakeZone(dev_id=1), FakeZone(dev_id=2)
         self._by_hand(before, made)
         self._by_hand(during, made)

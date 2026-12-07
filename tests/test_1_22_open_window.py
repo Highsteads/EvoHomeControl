@@ -12,11 +12,11 @@
 
 import types
 import unittest
-from datetime import datetime, timedelta
 from unittest import mock
 
 import plugin as plugin_mod
-from test_fixes_1_12 import FakeDevice, _ago, _indigo, hl
+from house_clock import house_ago
+from test_fixes_1_12 import FakeDevice, _indigo, hl
 
 _STAMP = "%Y-%m-%d %H:%M:%S"
 ROOM_ID, WIN_ID, DOOR_ID = hl.DEV_BEDROOM_2_ID, hl.DEV_BEDROOM_2_WINDOW_ID, hl.DEV_UTILITY_DOOR_ID
@@ -52,7 +52,7 @@ class _Rooms(unittest.TestCase):
 
     def _zone(self, dev_id=ROOM_ID, **states):
         base = {"temperatureInput1": "19.0", "setpointHeat": "20.0",
-                "zoneMode": "temporary override", "lastSeen": _ago(1)}
+                "zoneMode": "temporary override", "lastSeen": house_ago(1)}
         base.update(states)
         dev = FakeDevice(base)
         dev.id, dev.name = dev_id, f"Zone {dev_id}"
@@ -78,7 +78,7 @@ class TestTheWindowWins(_Rooms):
 
     def test_a_room_set_by_hand_goes_down_when_its_window_opens(self):
         self._zone(setpointHeat="25.0", zoneMode="permanent override", setpointSource="manual",
-                   setpointChangedAt=(datetime.now() - timedelta(minutes=30)).strftime(_STAMP))
+                   setpointChangedAt=house_ago(30))
         self._contact(WIN_ID, True)
         msgs = self._run()
         self.assertEqual(self.written, [(ROOM_ID, hl.RADIATORS_OFF_TEMP)])
@@ -86,7 +86,7 @@ class TestTheWindowWins(_Rooms):
 
     def test_it_says_so_once(self):
         self._zone(setpointHeat="25.0", zoneMode="permanent override", setpointSource="manual",
-                   setpointChangedAt=(datetime.now() - timedelta(minutes=30)).strftime(_STAMP))
+                   setpointChangedAt=house_ago(30))
         self._contact(WIN_ID, True)
         self._run()
         self._run()
@@ -96,7 +96,7 @@ class TestTheWindowWins(_Rooms):
 
     def test_the_same_room_with_the_window_shut_is_left_alone(self):
         self._zone(setpointHeat="25.0", zoneMode="permanent override", setpointSource="manual",
-                   setpointChangedAt=(datetime.now() - timedelta(minutes=30)).strftime(_STAMP))
+                   setpointChangedAt=house_ago(30))
         self._contact(WIN_ID, False)
         self._run()
         self.assertEqual(self.written, [])
@@ -108,7 +108,8 @@ class TestTheWindowWins(_Rooms):
         self.assertEqual(self.written, [(ROOM_ID, hl.RADIATORS_OFF_TEMP)])
 
     def test_a_stale_reading_does_not_keep_the_heat_on(self):
-        self._zone(lastSeen=_ago(hl.ZONE_STALE_MINUTES + 30), temperatureSeen=_ago(hl.ZONE_STALE_MINUTES + 30))
+        self._zone(lastSeen=house_ago(hl.ZONE_STALE_MINUTES + 30),
+                   temperatureSeen=house_ago(hl.ZONE_STALE_MINUTES + 30))
         self._contact(WIN_ID, True)
         self._run()
         self.assertEqual(self.written, [(ROOM_ID, hl.RADIATORS_OFF_TEMP)])

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from test_fixes_1_12 import FakeDevice, _indigo, hl      # first: it installs the indigo stand-in
 from test_timed_overrides import FakeZone
 from test_1_22_open_window import _Rooms, _STAMP          # noqa: E402
+from house_clock import house_ago, house_epoch, house_now
 
 PLAN = [16] * 7 + [20] * 15 + [16] * 2
 
@@ -77,7 +78,7 @@ class TestAnHourThenThePlan(unittest.TestCase):
         lines, saved = [], hl._log
         hl._log = lambda msg, **k: lines.append(msg)
         try:
-            dev = _by_hand(FakeZone(), datetime.now() - timedelta(minutes=5))
+            dev = _by_hand(FakeZone(), house_now() - timedelta(minutes=5))
             self.assertTrue(hl.check_manual_hold("Bedroom 2", dev, PLAN))
         finally:
             hl._log = saved
@@ -87,10 +88,10 @@ class TestAnHourThenThePlan(unittest.TestCase):
         self.assertNotIn("permanent", lines[0])
 
     def test_the_heating_page_gets_an_end_time(self):
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=10)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=10)
         dev = _by_hand(FakeZone(dev_id=3), made)
         out = hl.hand_holds(((3, "Bathroom", PLAN),), {3: dev})
-        self.assertAlmostEqual(out["3"]["until"], (made + timedelta(minutes=60)).timestamp(), delta=1)
+        self.assertAlmostEqual(out["3"]["until"], house_epoch(made + timedelta(minutes=60)), delta=1)
 
 
 class TestTheShutSlidingDoor(_Rooms):
@@ -103,7 +104,7 @@ class TestTheShutSlidingDoor(_Rooms):
     def _conservatory(self, door_contact, source="manual", minutes_ago=5):
         dev = self._zone(dev_id=hl.DEV_CONSERVATORY_ID, setpointHeat="25.0",
                          zoneMode="permanent override", setpointSource=source,
-                         setpointChangedAt=(datetime.now() - timedelta(minutes=minutes_ago)).strftime(_STAMP))
+                         setpointChangedAt=house_ago(minutes_ago))
         if door_contact is None:
             _indigo.devices.pop(hl.DEV_SLIDE_DOOR_ID, None)
         else:

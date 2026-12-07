@@ -78,6 +78,34 @@ WATCHED_CONTACTS = (
     (DEV_UTILITY_DOOR_ID,      "Utility Room door"),
 )
 
+# Each room's windows and outside doors, (windows, doors), as the heating cycle reads them.
+# plugin._process_all_rooms passes the same lists, and a test keeps the two the same. The
+# Heating page uses it so a room whose window is open is not shown as held by hand
+# (review 07-12-2026, finding 31).
+ROOM_CONTACTS = {
+    "Bathroom":          ((DEV_BATHROOM_WINDOW_ID,), ()),
+    "Bedroom 1":         ((DEV_BEDROOM_1_WINDOW_ID,), ()),
+    "Bedroom 2":         ((DEV_BEDROOM_2_WINDOW_ID,), ()),
+    "Bedroom 3":         ((DEV_BEDROOM_3_WINDOW_ID,), ()),
+    "En Suite":          ((DEV_EN_SUITE_WINDOW_ID,), ()),
+    "Conservatory":      ((DEV_GARDEN_WINDOW_L_ID, DEV_GARDEN_WINDOW_R_ID), (DEV_GARDEN_DOOR_ID,)),
+    "Dining Room":       ((DEV_GARDEN_WINDOW_L_ID, DEV_GARDEN_WINDOW_R_ID), (DEV_GARDEN_DOOR_ID,)),
+    "Hall Bedroom":      ((), ()),
+    "Hall Kitchen":      ((), ()),
+    "Living Room Front": ((DEV_LIVING_ROOM_L_WIN_ID, DEV_LIVING_ROOM_R_WIN_ID), ()),
+    "Living Room Door":  ((DEV_LIVING_ROOM_L_WIN_ID, DEV_LIVING_ROOM_R_WIN_ID), ()),
+    "Utility Room":      ((DEV_UTILITY_WINDOW_ID,), (DEV_UTILITY_DOOR_ID,)),
+}
+
+# A window or door sensor not heard from for this long is not trusted (review 07-12-2026,
+# findings 7 and 116). Measured 29-11 to 04-12-2026 on the Living Room left window (an
+# Aqara MCCGQ14LM): the longest gap between check-ins was 2.6 hours and the usual one 0.9,
+# so six hours is well clear of a healthy sensor. Past it the reading is unknown: never
+# open, so a dead sensor cannot park a room at 8 for ever, and never a positive shut, so it
+# cannot drive the Conservatory's shut-door rule. The age comes from zigbee2mqtt's
+# last_seen (the lastSeen state); a sensor without one is judged on its other states.
+CONTACT_SILENT_HOURS = 6.0
+
 # Radiators — RAMSES ESP thermostat devices (zone index in comment)
 DEV_BATHROOM_ID            = 1886011292  # Zone  5
 DEV_BEDROOM_1_ID           = 545736860   # Zone  1
@@ -131,6 +159,8 @@ AWAY_TEMP                   = 14.0
 BOTH_OUT_OFFSET             = -4
 MAX_ROOM_TEMP               = 30.0
 TEMP_CHANGE_TOLERANCE       =  0.1
+# The Conservatory with its sliding door shut (conservatory_special_rules, message 5).
+CONSERVATORY_DOOR_SHUT_TEMP = 12.0
 
 # A zone RAMSES has not heard from for this long is not trusted. MEASURED 28-09-2026
 # over 14 days: the zone's lastSeen state updated at least every 6 minutes 99% of
@@ -454,7 +484,7 @@ def _send_permanent(dev, value):
         _REFUSED.pop(int(dev.id), None)
     except (TypeError, ValueError, AttributeError):
         pass
-    note_sent(dev, value)
+    note_sent(dev, value, mode="permanent override")
     return True
 
 
@@ -486,7 +516,7 @@ def _accepted(dev, value, reply):
         _REFUSED[int(dev.id)] = str(get("reason", "") or "RAMSES ESP could not send it")
         return False
     _REFUSED.pop(int(dev.id), None)
-    note_sent(dev, value)
+    note_sent(dev, value, mode="temporary override")
     return True
 
 
@@ -613,18 +643,54 @@ def _recovery_confirmed(dev, now=None):
 # so a plugin restart does not forget a person's change.
 _SENT = {}
 
+# {device id: [(temperature, epoch, mode), ...]}: this plugin's recent sends to each zone,
+# newest last, at most SENT_ECHO_MAX and none more than SENT_ECHO_WINDOW_SECS older than the
+# newest (review 07-12-2026, findings 18 and 147). RAMSES ESP calls a late echo of ANY of
+# its last six commands within 15 minutes "indigo" (its SENT_HISTORY_MAX and
+# SOURCE_WINDOW_SECONDS), and with only the latest send to compare against, the echo of an
+# earlier one was taken for a person's change made through Indigo and held for an hour.
+# mode is the kind of setting sent: "temporary override" or "permanent override".
+SENT_ECHO_WINDOW_SECS = 900
+SENT_ECHO_MAX         = 6
+_SENT_RECENT = {}
 
-def note_sent(dev, value, when=None, epoch=None):
-    """Remember that this plugin sent `value` to `dev` (now, unless `when` is given)."""
+
+def note_sent(dev, value, when=None, epoch=None, mode=None):
+    """Remember that this plugin sent `value` to `dev` (now, unless `when` is given), and
+    the kind of setting it was where the caller knows it."""
     try:
         if when is None:
             # Now: the real clock, never the local time, which repeats an hour in October.
             when, epoch = dt.now(), (time.time() if epoch is None else epoch)
         elif epoch is None:
             epoch = _now_epoch(when)
-        _SENT[int(dev.id)] = (float(value), when, float(epoch))
+        dev_id = int(dev.id)
+        _SENT[dev_id] = (float(value), when, float(epoch))
+        recent = [r for r in _SENT_RECENT.get(dev_id, ())
+                  if float(epoch) - r[1] <= SENT_ECHO_WINDOW_SECS]
+        recent.append((float(value), float(epoch), mode))
+        _SENT_RECENT[dev_id] = recent[-SENT_ECHO_MAX:]
     except (TypeError, ValueError, AttributeError):
         pass
+
+
+def _echo_of_recent_send(dev, value, at_epoch, mode=None):
+    """True when `value`, seen at `at_epoch`, is one of this plugin's recent sends to the
+    zone coming back: the same temperature, sent no more than SENT_ECHO_WINDOW_SECS before
+    (a second's grace for RAMSES ESP's whole-second stamps), and the same kind of setting
+    where both are known. A person who sets the same temperature for good from the Indigo
+    client is told apart by the kind: RAMSES ESP sends that as a permanent setting."""
+    try:
+        recent = _SENT_RECENT.get(int(dev.id)) or ()
+        value, at_epoch = float(value), float(at_epoch)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    for sent_value, sent_epoch, sent_mode in recent:
+        if (abs(sent_value - value) <= TEMP_CHANGE_TOLERANCE
+                and -1.0 <= at_epoch - sent_epoch <= SENT_ECHO_WINDOW_SECS
+                and (mode in (None, "") or sent_mode is None or mode == sent_mode)):
+            return True
+    return False
 
 
 def sent_snapshot():
@@ -671,7 +737,100 @@ def _changed_through_indigo(dev, changed):
         later = changed_epoch > when_epoch
     else:
         later = changed > when
-    return later and abs(now_value - value) > TEMP_CHANGE_TOLERANCE
+    if not (later and abs(now_value - value) > TEMP_CHANGE_TOLERANCE):
+        return False
+    # A late echo of an earlier send of ours is ours too (review 07-12-2026, findings 18
+    # and 147): RAMSES ESP labels it "indigo" after our newer send has gone out.
+    at_epoch = changed_epoch if changed_epoch > 0 else _now_epoch(changed)
+    return not _echo_of_recent_send(dev, now_value, at_epoch, dev.states.get("zoneMode"))
+
+
+# {device id: {"stamp", "value", "moved", "moved_at"}}: the setting each zone showed when
+# RAMSES ESP last stamped a change on it, and any later move of setpointHeat that the stamp
+# has not caught up with (review 07-12-2026, findings 34 and U1). RAMSES ESP moves
+# setpointHeat on the controller's 2309 or 2349 reports, but stamps who made a change and
+# when (setpointSource, setpointChangedAt) only on a 2349, and a 2309 can come first or
+# alone. A move seen without a new stamp was timed from the old stamp, so a change made
+# through Indigo could be undone in the gap, and a valve change reported by a 2309 alone
+# would have been held from the moment of this plugin's own last command. Such a move is
+# now timed from when it was first seen here. Memory only: after a restart the first look
+# at a zone starts its record.
+_SEEN_SETTING = {}
+
+
+def _unreported_move(dev, now_epoch):
+    """(temperature, first seen) when setpointHeat has moved since RAMSES ESP last stamped
+    a change on the zone, else None. Records what it sees; never raises."""
+    try:
+        dev_id = int(dev.id)
+        states = dev.states
+        value  = round(float(states.get("setpointHeat")), 2)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    stamp = (str(states.get("setpointChangedAtEpoch") or ""),
+             str(states.get("setpointChangedAt") or ""))
+    rec = _SEEN_SETTING.get(dev_id)
+    if rec is None or rec["stamp"] != stamp:
+        _SEEN_SETTING[dev_id] = {"stamp": stamp, "value": value, "moved": None, "moved_at": None}
+        return None
+    if abs(value - rec["value"]) <= TEMP_CHANGE_TOLERANCE:
+        rec["moved"] = rec["moved_at"] = None
+        return None
+    if rec["moved"] is None or abs(value - rec["moved"]) > TEMP_CHANGE_TOLERANCE:
+        rec["moved"], rec["moved_at"] = value, float(now_epoch)
+    return rec["moved"], rec["moved_at"]
+
+
+def _override_has_ended(dev, now_epoch):
+    """True when the zone shows a temporary setting whose end time has passed: the
+    controller then puts the zone back on its timetable, and may report the new
+    temperature before it reports the change of mode."""
+    states = dev.states
+    if states.get("zoneMode") != "temporary override":
+        return False
+    try:
+        end = dt.strptime(str(states.get("zoneOverrideUntil", ""))[:16], "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return False
+    return end.replace(tzinfo=HOUSE_TZ).timestamp() <= now_epoch
+
+
+def _own_move(dev, move, now_epoch):
+    """True when a move the stamp has not caught up with is not a person's: a temperature
+    this plugin sent (the latest, or a recent one seen within the echo window), or the
+    controller ending a setting whose time is up. With no send on record there is nothing
+    to tell it by, and it is taken as ours, as _changed_through_indigo does."""
+    value, first_seen = move
+    sent = _SENT.get(int(dev.id))
+    if sent is None or abs(float(sent[0]) - value) <= TEMP_CHANGE_TOLERANCE:
+        return True
+    if _echo_of_recent_send(dev, value, first_seen):
+        return True
+    return _override_has_ended(dev, now_epoch)
+
+
+def _hand_change(dev, now_epoch):
+    """(moment, how) for the change made by hand that the zone shows now, or None. moment
+    is in seconds since the epoch; how is "manual" or "indigo" (the setpointSource of a
+    change RAMSES ESP has stamped) or "unreported" (a move its stamp has not caught up
+    with, timed from when it was first seen). Our own commands, their late echoes and the
+    timetable are never a change made by hand."""
+    states = dev.states
+    move = _unreported_move(dev, now_epoch)     # first, so the record is always kept
+    if states.get("setpointSource") not in ("manual", "indigo"):
+        return None
+    if states.get("zoneMode", "") == "schedule":
+        return None
+    if move is not None:
+        return None if _own_move(dev, move, now_epoch) else (move[1], "unreported")
+    try:
+        changed = dt.strptime(str(states.get("setpointChangedAt", ""))[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    source = states.get("setpointSource")
+    if source == "indigo" and not _changed_through_indigo(dev, changed):
+        return None
+    return _changed_epoch(states, changed, now_epoch), source
 
 
 def manual_hold_until(dev, hours, now=None):
@@ -687,28 +846,18 @@ def manual_hold_until(dev, hours, now=None):
 def manual_hold_end_epoch(dev, hours, now=None):
     """The same answer in seconds since the epoch, which a dashboard can show in its
     own clock (1.29.0): None, "permanent", or the moment the hold ends."""
-    states = dev.states
-    source = states.get("setpointSource")
-    if source not in ("manual", "indigo"):
+    now_epoch = _now_epoch(now)
+    found = _hand_change(dev, now_epoch)
+    if found is None:
         return None
-    mode = states.get("zoneMode", "")
-    if mode == "schedule":
-        return None
-    try:
-        changed = dt.strptime(str(states.get("setpointChangedAt", ""))[:19], "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return None
-    if source == "indigo":
-        if not _changed_through_indigo(dev, changed):
-            return None
-    elif mode == "permanent override" and _HAND_HOLD["minutes"] <= 0:
+    changed_epoch, how = found
+    if (how == "manual" and dev.states.get("zoneMode", "") == "permanent override"
+            and _HAND_HOLD["minutes"] <= 0):
         return "permanent"
     # Walk REAL hours from the moment of the change, as next_plan_change does (1.25.6,
     # review finding 7). The walk used to step through local wall-clock times, so on the
     # night the clocks change a hold could end an hour early or late, and "now" was
     # compared as a local time that repeats an hour in October.
-    now_epoch = _now_epoch(now)
-    changed_epoch = _changed_epoch(states, changed, now_epoch)
     if _HAND_HOLD["minutes"] > 0:
         # A set length from the moment of the change (1.28.0 through Indigo, 1.35.0 for
         # the controller, a valve and the app too); real seconds, so the clocks changing
@@ -765,12 +914,10 @@ def boost_since_for(room_name, is_boost, boost_since, timed_boost_active,
 
 def _slide_door_reads_shut():
     """True only when the Conservatory sliding door's contact positively reads shut. A
-    missing device or state is not a reading, so it is never taken as shut here."""
-    try:
-        value = indigo.devices[DEV_SLIDE_DOOR_ID].states.get("contact")
-    except Exception:
-        return False
-    return value is not None and str(value).strip().lower() in ("true", "1", "closed")
+    missing device or state, or a sensor that is offline or silent, is not a reading, so
+    it is never taken as shut. Every rule that turns on this door reads it through
+    contact_reading (review 07-12-2026, findings 37 and 149)."""
+    return contact_reading(DEV_SLIDE_DOOR_ID)[0] == "shut"
 
 
 def door_shut_beats_hand(room_name, dev):
@@ -787,35 +934,99 @@ def door_shut_beats_hand(room_name, dev):
 _DOOR_BEAT_ANNOUNCED = {}
 
 
+def _hand_change_key(dev):
+    """What identifies one change made by hand, so it is said once: the stamp RAMSES ESP
+    gave it, the temperature, and whether the stamp has caught up with the move yet."""
+    states = dev.states
+    try:
+        value = f"{float(states.get('setpointHeat')):.1f}"
+    except (TypeError, ValueError):
+        value = "?"
+    try:
+        rec = _SEEN_SETTING.get(int(dev.id))
+    except (TypeError, ValueError, AttributeError):
+        rec = None
+    how = "unreported" if rec is not None and rec.get("moved") is not None else "reported"
+    return (str(states.get("setpointChangedAt", "")), value, how)
+
+
+def _is_new_hand_change(latch, room, key):
+    """True, and remembered, when `key` is a change not yet said for this room. The stamp
+    catching up with a move already said, at the same temperature, is the same change."""
+    before = latch.get(room)
+    latch[room] = key
+    if before == key:
+        return False
+    if (isinstance(before, tuple) and len(before) == 3 and before[2] == "unreported"
+            and key[2] == "reported" and before[1] == key[1]):
+        return False
+    return True
+
+
+def announce_door_beat(room_name, dev, hours, log_buffer=None,
+                       then="puts it back on its plan"):
+    """Say once for each change made by hand that the Conservatory's shut sliding door
+    beats it, and only while that change would otherwise have been held."""
+    if manual_hold_end_epoch(dev, hours) is None:
+        return
+    if not _is_new_hand_change(_DOOR_BEAT_ANNOUNCED, room_name, _hand_change_key(dev)):
+        return
+    _MANUAL_ANNOUNCED.pop(room_name, None)
+    _log(f"{room_name} was set by hand, but its sliding door is shut, so the heating plugin "
+         f"{then}.", log_buffer=log_buffer)
+
+
 def hand_set_before(dev, since_epoch, now=None):
     """True when the zone's setpoint last changed before since_epoch (seconds since the
     epoch). A timed boost started later is the newer instruction, so it replaces that
     setting; a change made after the boost started is the person's and is held as usual.
-    No start time, or an unreadable change time, gives False: the hold stands."""
+    No start time, or an unreadable change time, gives False: the hold stands. A move the
+    stamp has not caught up with is timed from when it was first seen (finding 34)."""
     try:
         since = float(since_epoch)
     except (TypeError, ValueError):
         return False
     if since <= 0:
         return False
+    now_epoch = _now_epoch(now)
+    found = _hand_change(dev, now_epoch)
+    if found is not None:
+        return found[0] < since
     try:
         changed = dt.strptime(str(dev.states.get("setpointChangedAt", ""))[:19],
                               "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return False
-    return _changed_epoch(dev.states, changed, _now_epoch(now)) < since
+    return _changed_epoch(dev.states, changed, now_epoch) < since
 
 
-def hand_holds(rooms, devices, now=None, replaced_before=None):
+def hand_changed_after(dev, since_epoch, now=None):
+    """True when the zone shows a change made by hand after since_epoch (seconds since the
+    epoch): a person's change made after Cancel Timed Boost ends that room's 12-degree hold
+    (review 07-12-2026, findings 1, 4, 8 and 20). No time to compare with gives False."""
+    try:
+        since = float(since_epoch)
+    except (TypeError, ValueError):
+        return False
+    if since <= 0:
+        return False
+    found = _hand_change(dev, _now_epoch(now))
+    return found is not None and found[0] > since
+
+
+def hand_holds(rooms, devices, now=None, replaced_before=None, open_rooms=None):
     """{device id as text: {"room", "until"}} for every room held by hand now, for
     plugin_state.json and the Heating page (1.29.0). "until" is seconds since the epoch,
     or None for a permanent setting made at the controller. `rooms` is (device id, room,
     plan hours); `devices` maps an id to its device. A room whose device cannot be read
     is left out, never guessed. replaced_before is {room: epoch seconds}: a room named
-    there whose setting was made before that moment is not held, because a boost that
-    started then has replaced it (1.30.0)."""
+    there whose setting was made before that moment is not held, because a boost or a
+    Cancel Timed Boost given then has replaced it (1.30.0). A room in open_rooms has a
+    window or outside door open, which beats a hand setting, so it is not held either
+    (review 07-12-2026, finding 31)."""
     out = {}
     replaced_before = replaced_before or {}
+    open_rooms = open_rooms or ()
     for dev_id, room, hours in rooms:
         try:
             end = manual_hold_end_epoch(devices[dev_id], hours, now)
@@ -823,6 +1034,8 @@ def hand_holds(rooms, devices, now=None, replaced_before=None):
                     and hand_set_before(devices[dev_id], replaced_before[room], now)):
                 end = None
             if end is not None and door_shut_beats_hand(room, devices[dev_id]):
+                end = None
+            if room in open_rooms:
                 end = None
         except Exception:
             continue
@@ -867,14 +1080,15 @@ def check_manual_hold(room, dev, hours, now=None, log_buffer=None):
     """True when the room should be left alone because it was changed by hand. Says so
     once when a hold starts and once when the room comes back under the plugin."""
     held = manual_hold_until(dev, hours, now)
-    key = str(dev.states.get("setpointChangedAt", ""))
     if held is None:
         if room in _MANUAL_ANNOUNCED:
             del _MANUAL_ANNOUNCED[room]
             _log(f"{room} is back under the heating plugin's control.", log_buffer=log_buffer)
         return False
-    if _MANUAL_ANNOUNCED.get(room) != key:
-        _MANUAL_ANNOUNCED[room] = key
+    # The key carries the temperature as well as the stamp, so a second change seen
+    # before RAMSES ESP stamps it is said too, and the stamp catching up is not.
+    key = _hand_change_key(dev)
+    if _is_new_hand_change(_MANUAL_ANNOUNCED, room, key):
         try:
             value = f"{float(dev.states.get('setpointHeat')):g} degrees"
         except (TypeError, ValueError):
@@ -883,7 +1097,8 @@ def check_manual_hold(room, dev, hours, now=None, log_buffer=None):
             how = "while it stays on that permanent setting"
         else:
             how = f"until {_clock_words(held)}"
-        where = " through Indigo" if dev.states.get("setpointSource") == "indigo" else ""
+        where = (" through Indigo" if key[2] == "reported"
+                 and dev.states.get("setpointSource") == "indigo" else "")
         # "permanent" is only possible with the hold length set to 0 (1.35.0).
         _log(f"{room} was set to {value} by hand{where}, so the heating plugin leaves it "
              f"alone {how}.", log_buffer=log_buffer)
@@ -958,8 +1173,8 @@ def validate_configuration():
             errors.append(f"Missing required device: {dev_label} (ID: {dev_id})")
 
     # The window and door contacts, and the En Suite floor devices (1.22.0). A missing
-    # contact reads as "shut" (_contact_is_open fails safe), so without this check an
-    # open window could be ignored for ever with nothing logged - as the Bathroom's was.
+    # contact is treated as shut (contact_reading calls it unknown, and each room warns
+    # once), so this check says which id is wrong - the Bathroom's was, for months.
     for dev_id, dev_label in WATCHED_CONTACTS + (
             (DEV_EN_SUITE_FLOOR_HEAT_ID, "En Suite floor heating switch"),
             (DEV_EN_SUITE_FLOOR_THERMOSTAT_ID, "En Suite floor heating thermostat")):
@@ -1010,10 +1225,36 @@ def is_within_summer_off(today, start_month, start_day, end_month, end_day):
     return cur >= start or cur < end
 
 
-# Rooms whose reading is currently too old, so the warning is logged once when a
-# zone goes quiet and once when it comes back, not every five minutes. A mutable
-# dict, never rebound, so the plugin host's copy of this module keeps it.
+# Rooms whose reading cannot be used now, with why ("missing" or "stale"), so the
+# warning is logged once when a zone goes quiet and once when it comes back, not every
+# five minutes. A mutable dict, never rebound, so the plugin host's copy of this module
+# keeps it.
 _ZONE_STALE_LATCH = {}
+
+
+def _note_zone_reading(room_name, problem, age=None, last_temp=None, log_buffer=None):
+    """Say once when a zone's temperature can no longer be used, and once when it can
+    again (review 07-12-2026, findings 9, 36 and 115: the missing-reading warning was
+    not latched, and both warnings said the radiator kept its last setting, which was
+    not what happened). problem is "missing", "stale" or None for a good reading."""
+    if problem is None:
+        if _ZONE_STALE_LATCH.pop(room_name, None):
+            _log(f"{room_name}: the zone is reporting again, so the heating uses its "
+                 f"temperature again.", log_buffer=log_buffer)
+        return
+    if _ZONE_STALE_LATCH.get(room_name) == problem:
+        return
+    _ZONE_STALE_LATCH[room_name] = problem
+    if problem == "missing":
+        heard = "the zone gives no temperature reading"
+    elif age is None or age == float("inf") or last_temp is None:
+        heard = "no temperature has been reported for this zone yet"
+    else:
+        heard = (f"no temperature has been reported for this zone for {age:.0f} minutes, "
+                 f"so its last reading of {last_temp:.1f} degrees is not used")
+    _log(f"{room_name}: {heard}. Until it reports again the radiator is set by the room's "
+         f"plan and every rule except the overheat one, and the valve holds that setting "
+         f"by its own sensor.", level="WARNING", log_buffer=log_buffer)
 
 
 # The house's clock. A zone's temperatureSeen / lastSeen text is local wall-clock time
@@ -1103,22 +1344,133 @@ def calculate_temp_offset(outdoor_temp):
     return 0.0
 
 
-def _contact_is_open(dev_id):
-    """
-    Return True if a contact sensor device indicates 'open'.
-    Handles Zigbee2MQTT contact sensors (states["contact"]: False = open)
-    and legacy onOffState.ui fallback.
-    """
+def _owner_stopped(dev):
+    """True when the plugin that owns `dev` is installed but not running, so its states
+    are frozen at whatever it last wrote. Anything that cannot be asked gives False."""
+    try:
+        owner = indigo.server.getPlugin(dev.pluginId)
+        return bool(owner.isInstalled() and not owner.isRunning())
+    except Exception:
+        return False
+
+
+def _hours_words(hours):
+    """"7 hours" or "3 days", as a person says how long something has been quiet."""
+    if hours < 48:
+        n = max(1, int(round(hours)))
+        return "1 hour" if n == 1 else f"{n} hours"
+    return f"{hours / 24:.0f} days"
+
+
+def contact_reading(dev_id, now=None, check_owner=False):
+    """How a window or door contact reads now: ("open", None), ("shut", None), or
+    ("unknown", why), where `why` finishes a sentence that starts "the sensor".
+
+    One reader for every contact the heating uses (review 07-12-2026, findings 7, 116
+    and 149). zigbee2mqtt reports contact False for OPEN. A contact is unknown when
+    its device is missing or disabled, when zigbee2mqtt says it is offline, when it
+    has not been heard from for more than CONTACT_SILENT_HOURS (its lastSeen, local
+    house time), or when it has never given a reading. Until 07-12-2026 a sensor that
+    had stopped reporting kept its last reading for ever, so a window left open when
+    its sensor's battery died held that room at 8 degrees indefinitely.
+
+    check_owner also counts a contact whose plugin is stopped as unknown. Only the En
+    Suite drying run asks for that: a bridge restart would otherwise warn about every
+    window in the house. Never raises."""
     try:
         dev = indigo.devices[dev_id]
-        contact_val = dev.states.get("contact")
-        if contact_val is not None:
-            return str(contact_val).lower() in ("false", "0", "open")
-        # Legacy fallback (non-Zigbee devices)
-        state_ui = dev.states.get("onOffState.ui", "closed").lower()
-        return state_ui == "open"
     except Exception:
-        return False  # assume closed on error (safer for heating)
+        return "unknown", "is missing from Indigo"
+    try:
+        if getattr(dev, "enabled", True) is False:
+            return "unknown", "is disabled"
+        if check_owner and _owner_stopped(dev):
+            return "unknown", "belongs to a plugin that is stopped"
+        states = dev.states
+        if str(states.get("availability", "") or "").strip().lower() == "offline":
+            return "unknown", "is offline"
+        online = states.get("online")
+        if online is not None and str(online).strip().lower() in ("false", "0", "offline"):
+            return "unknown", "is offline"
+        seen = str(states.get("lastSeen", "") or "").strip()
+        if seen:
+            try:
+                when = dt.strptime(seen[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                when = None
+            if when is not None:
+                hours = _local_text_age_minutes(when, _now_epoch(now)) / 60.0
+                if hours > CONTACT_SILENT_HOURS:
+                    return "unknown", f"has not reported for {_hours_words(hours)}"
+        contact = states.get("contact")
+        if contact is not None:
+            text = str(contact).strip().lower()
+            if text in ("false", "0", "open"):
+                return "open", None
+            if text in ("true", "1", "closed"):
+                return "shut", None
+            return "unknown", "gives a reading the heating does not recognise"
+        ui = str(states.get("onOffState.ui", "") or "").strip().lower()
+        if ui == "open":
+            return "open", None
+        if ui == "closed":
+            return "shut", None
+        return "unknown", "has never said whether it is open"
+    except Exception:
+        return "unknown", "could not be read"
+
+
+def _contact_is_open(dev_id, now=None):
+    """True only when the contact positively reads open. An unknown contact is not open:
+    the room keeps its heating, and process_room_temperature says so once."""
+    return contact_reading(dev_id, now)[0] == "open"
+
+
+# {(room, contact id): True} for each contact a room is treating as unknown, so the
+# warning is given once and the return once. A mutable dict, never rebound.
+_CONTACT_UNKNOWN_ANNOUNCED = {}
+
+
+def _contact_label(dev_id):
+    """The contact's name as the startup check gives it."""
+    for watched_id, label in WATCHED_CONTACTS:
+        if watched_id == dev_id:
+            return label
+    return f"contact {dev_id}"
+
+
+def _contact_subject(room_name, dev_id):
+    """"its window" for a room's own contact, "the Conservatory left window" for one it
+    shares with another room, from the contact's name."""
+    label = _contact_label(dev_id)
+    if label.startswith(room_name + " "):
+        return "its " + label[len(room_name) + 1:]
+    return "the " + label
+
+
+def _note_unknown_contacts(room_name, watched, unknown, log_buffer=None):
+    """Warn once for each contact this room has to treat as unknown, and say once when it
+    reports again. `watched` is every contact read for the room; `unknown` is (contact
+    id, why) for those that could not be trusted."""
+    unknown_ids = set()
+    for dev_id, why in unknown:
+        unknown_ids.add(dev_id)
+        if _CONTACT_UNKNOWN_ANNOUNCED.get((room_name, dev_id)):
+            continue
+        _CONTACT_UNKNOWN_ANNOUNCED[(room_name, dev_id)] = True
+        if dev_id == DEV_SLIDE_DOOR_ID:
+            then = ("the room is neither held at 12 degrees for a shut door nor boosted "
+                    "for an open one: it follows its plan")
+        else:
+            kind = _contact_label(dev_id).split()[-1]
+            then = (f"the heating treats the {kind} as shut, so an open {kind} would not "
+                    f"turn the radiator down")
+        _log(f"{room_name}: {_contact_subject(room_name, dev_id)} sensor {why}. Until it "
+             f"reports again {then}.", level="WARNING", log_buffer=log_buffer)
+    for dev_id in watched:
+        if dev_id not in unknown_ids and _CONTACT_UNKNOWN_ANNOUNCED.pop((room_name, dev_id), None):
+            _log(f"{room_name}: {_contact_subject(room_name, dev_id)} sensor is reporting "
+                 f"again.", log_buffer=log_buffer)
 
 
 # ---------------------------------------------------------------------------
@@ -1269,14 +1621,20 @@ def floor_heat_off(reason="", log_buffer=None, now=None):
 
 def _release_overheat_hold(overheat_monitor, room_name, current_temp):
     """Forget a coast or overheat hold left by the earlier target, so a timed boost
-    starts clean and nothing stale is carried past it. Never raises."""
+    starts clean and nothing stale is carried past it. Never raises.
+
+    current_temp None means the zone has no reading to trust (review 07-12-2026, finding
+    9): the gentle rule's hold goes too, and no reading is kept, so the rule starts
+    afresh when the zone reports again rather than acting on a cut made before."""
     try:
         overheat_monitor.initialize_room(room_name)
         room_data = overheat_monitor.history[room_name]
         room_data["is_coasting"]        = False
         room_data["off_since_cycle"]    = 0
         room_data["consecutive_cycles"] = 0
-        room_data["temp_history"]       = [current_temp]
+        room_data["temp_history"]       = [] if current_temp is None else [current_temp]
+        room_data["gentle_active"]      = False
+        room_data["gentle_over_cycles"] = 0
     except Exception:
         pass
 
@@ -1529,6 +1887,30 @@ def get_reason_line(message_code, new_temp, overheat_amount=None):
 # SETPOINT UPDATE
 # ---------------------------------------------------------------------------
 
+def _report_refusal(dev, log_buffer=None):
+    """Say once that settings are not reaching Evohome, with RAMSES ESP's reason. Every
+    path that sends a setting reports a refusal here, so one outage gives one warning and
+    one recovery line (review 07-12-2026, findings 32 and 119: the hold after Cancel
+    Timed Boost used to retry in silence)."""
+    reason = last_refusal(dev) or "RAMSES ESP could not send it"
+    try:
+        (_REFUSAL_ANNOUNCED.get("await") or {}).pop(int(dev.id), None)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    if _REFUSAL_ANNOUNCED.get("reason") != reason:
+        _REFUSAL_ANNOUNCED["reason"] = reason
+        _log(f"Radiator settings are not reaching Evohome: {reason}. Each room is "
+             f"tried again every cycle.", level="WARNING", log_buffer=log_buffer)
+
+
+def _check_recovery(dev, log_buffer=None):
+    """An outage is over when the controller has taken a command, not when RAMSES ESP
+    has merely accepted one to send. Checked every cycle for every room."""
+    if _REFUSAL_ANNOUNCED.get("await") and _recovery_confirmed(dev):
+        _REFUSAL_ANNOUNCED.clear()
+        _log("Radiator settings are reaching Evohome again.", log_buffer=log_buffer)
+
+
 def update_radiator_setpoint(dev_radiator, new_temp, message, room_name,
                               last_setpoints, last_messages,
                               log_buffer, changes_buffer,
@@ -1580,23 +1962,11 @@ def update_radiator_setpoint(dev_radiator, new_temp, message, room_name,
                 # Not sent: say so once, keep the cache as it was, and let the next cycle
                 # try again; logging "set to" here would claim a change that never left
                 # (1.25.0, review finding 3).
-                reason = last_refusal(dev_radiator) or "RAMSES ESP could not send it"
-                try:
-                    (_REFUSAL_ANNOUNCED.get("await") or {}).pop(int(dev_radiator.id), None)
-                except (TypeError, ValueError, AttributeError):
-                    pass
-                if _REFUSAL_ANNOUNCED.get("reason") != reason:
-                    _REFUSAL_ANNOUNCED["reason"] = reason
-                    _log(f"Radiator settings are not reaching Evohome: {reason}. Each room is "
-                         f"tried again every cycle.", level="WARNING", log_buffer=log_buffer)
+                _report_refusal(dev_radiator, log_buffer)
                 return
             _note_accepted_after_refusal(dev_radiator, new_temp)
 
-        # An outage is over when the controller has taken a command, not when RAMSES ESP
-        # has merely accepted one to send. Checked every cycle for every room.
-        if _REFUSAL_ANNOUNCED.get("await") and _recovery_confirmed(dev_radiator):
-            _REFUSAL_ANNOUNCED.clear()
-            _log("Radiator settings are reaching Evohome again.", log_buffer=log_buffer)
+        _check_recovery(dev_radiator, log_buffer)
 
         # Change detection uses our own cache (not RAMSES device state)
         last_calc      = last_setpoints.get(room_name)
@@ -1639,27 +2009,25 @@ def update_radiator_setpoint(dev_radiator, new_temp, message, room_name,
 # ---------------------------------------------------------------------------
 
 def _slide_door_open():
-    """True only when the Conservatory sliding door reads open. Unreadable counts as closed,
-    so a faulty contact never boosts the room."""
-    try:
-        return _contact_is_open(DEV_SLIDE_DOOR_ID)
-    except Exception:
-        return False
+    """True only when the Conservatory sliding door positively reads open. An unknown
+    reading is not open, so a faulty contact never boosts the room."""
+    return contact_reading(DEV_SLIDE_DOOR_ID)[0] == "open"
+
 
 def conservatory_special_rules(temp, msg, windows_open, doors_open,
                                 window_count, door_count, outdoor_temp, hour,
                                 store=None):
     """
-    Conservatory: sliding door closed reduces setpoint to 12°C.
-    contact state "true" = door closed (contact made).
+    Conservatory: with the sliding door shut the room is held at 12 degrees.
+
+    Only a positive "shut" reading counts (review 07-12-2026, finding 149). A missing
+    contact state used to read as shut here, while the hand-hold rule read the same
+    state as not shut, so the two rules disagreed about one door. With the door's
+    sensor unknown the room follows its plan, and process_room_temperature says so.
     """
-    try:
-        contact = str(indigo.devices[DEV_SLIDE_DOOR_ID].states.get("contact", "true")).lower()
-        if contact == "true":
-            temp = 12
-            msg  = 5
-    except Exception as e:
-        indigo.server.log(_stamp(f"[conservatory_rules] Error checking slide door: {e}"), level=_to_level("ERROR"))
+    if _slide_door_reads_shut():
+        temp = CONSERVATORY_DOOR_SHUT_TEMP
+        msg  = 5
     return temp, msg
 
 
@@ -1847,8 +2215,10 @@ def valid_cancel_holds(raw, now=None):
     return clean
 
 
-def apply_cancel_hold(dev, holds, now=None):
-    """Keep a cancellation setting until its saved deadline; never renew past it."""
+def apply_cancel_hold(dev, holds, now=None, log_buffer=None):
+    """Keep a cancellation setting until its saved deadline; never renew past it.
+    True while the room is held. A refused send is reported once, like any other, and
+    tried again next cycle (review 07-12-2026, findings 32 and 119)."""
     if not holds:
         return False
     key = str(dev.id)
@@ -1864,7 +2234,11 @@ def apply_cancel_hold(dev, holds, now=None):
         current = None
     until = hold_wire_time(end)
     if current != 12.0 or needs_override_refresh(dev, until=until):
-        send_setpoint(dev, 12.0, until=until)
+        if not send_setpoint(dev, 12.0, until=until):
+            _report_refusal(dev, log_buffer)
+            return True
+        _note_accepted_after_refusal(dev, 12.0)
+    _check_recovery(dev, log_buffer)
     return True
 
 
@@ -1882,6 +2256,10 @@ def process_room_temperature(
         overheat_monitor=None, run_interval_mins=5,
         # Timed boost
         timed_boost_active=False, timed_boost_rooms=None, cancel_boost_holds=None,
+        # When Cancel Timed Boost was given, seconds since the epoch (review 07-12-2026):
+        # a setting made by hand before then is replaced by the cancel's hold, and one
+        # made after it ends that room's hold.
+        cancel_boost_since=None,
         # When the timed boost started, seconds since the epoch (1.30.0): a setting made
         # by hand before then is replaced by the boost.
         timed_boost_since=None,
@@ -1919,6 +2297,11 @@ def process_room_temperature(
     boost temperature for as long as it runs: only an open window or outside door, Away
     and the Conservatory's shut sliding door beat it. See boost_wins().
 
+    The 12-degree hold after Cancel Timed Boost is a hold like a plan (review
+    07-12-2026): an open window, Away, a boost and a change made by hand after the
+    cancel all beat it. A zone with no usable temperature still follows its plan and
+    every rule but the overheat one.
+
     Priority order otherwise (highest wins, subject to overheat exception):
       1. Overheat prevention (message 17) — always applies unless windows/doors override
       2. Special room rules (conservatory, dining room, en suite morning)
@@ -1936,7 +2319,7 @@ def process_room_temperature(
         last_messages = {}
 
     dev_radiator    = None
-    dev_temp        = 0.0
+    dev_temp        = None
     windows_open    = False
     doors_open      = False
     window_count    = 0
@@ -1944,30 +2327,38 @@ def process_room_temperature(
 
     # --- Check window states (Zigbee contact sensors) ---
     # Read FIRST (1.22.0): an open window or outside door decides the radiator before
-    # anything else is looked at - see open_window_override().
-    if window_devices:
-        for dev_id in window_devices:
-            try:
-                if _contact_is_open(dev_id):
-                    windows_open = True
-                    window_count += 1
-            except Exception as e:
-                _log(f"Error accessing window {dev_id} in {room_name}: {e}",
-                     level="ERROR", log_buffer=log_buffer)
+    # anything else is looked at - see open_window_override(). Every contact is read
+    # through contact_reading (review 07-12-2026, findings 7, 116 and 149): only a
+    # positive "open" counts as open. A sensor that is missing, offline or silent is
+    # unknown; the room treats it as shut and says so once.
+    unknown_contacts = []
+    for dev_id in (window_devices or ()):
+        state, why = contact_reading(dev_id)
+        if state == "open":
+            windows_open = True
+            window_count += 1
+        elif state == "unknown":
+            unknown_contacts.append((dev_id, why))
 
     # --- Check door states ---
-    # Use the same _contact_is_open() reader as windows so a Zigbee2MQTT door
-    # contact (states["contact"]: False = open) is read correctly rather than via
-    # the raw onOffState.ui, which a Zigbee contact device does not drive reliably.
-    if door_devices:
-        for dev_id in door_devices:
-            try:
-                if _contact_is_open(dev_id):
-                    doors_open = True
-                    door_count += 1
-            except Exception as e:
-                _log(f"Error accessing door {dev_id} in {room_name}: {e}",
-                     level="ERROR", log_buffer=log_buffer)
+    # The same reader as windows, so a Zigbee2MQTT door contact (states["contact"]:
+    # False = open) is read correctly rather than via the raw onOffState.ui.
+    for dev_id in (door_devices or ()):
+        state, why = contact_reading(dev_id)
+        if state == "open":
+            doors_open = True
+            door_count += 1
+        elif state == "unknown":
+            unknown_contacts.append((dev_id, why))
+
+    # The Conservatory's sliding door is internal, but its own rules turn on it.
+    watched = list(window_devices or ()) + list(door_devices or ())
+    if room_name == "Conservatory":
+        watched.append(DEV_SLIDE_DOOR_ID)
+        state, why = contact_reading(DEV_SLIDE_DOOR_ID)
+        if state == "unknown":
+            unknown_contacts.append((DEV_SLIDE_DOOR_ID, why))
+    _note_unknown_contacts(room_name, watched, unknown_contacts, log_buffer)
 
     # --- Retrieve RAMSES thermostat device ---
     try:
@@ -1990,23 +2381,6 @@ def process_room_temperature(
                 event_log_dump=event_log_dump, is_away=is_away)
             return
         _WINDOW_OVERRIDE_ANNOUNCED.pop(room_name, None)
-        # Cancellation is a requested target, not a temperature-derived decision.
-        # Windows still win; closing one restores the hold for its remaining time.
-        if apply_cancel_hold(dev_radiator, cancel_boost_holds):
-            return
-
-
-        # No temperature state at all is the same as an unreadable one - never 0degC.
-        temp_str = dev_radiator.states.get("temperatureInput1")
-        if temp_str in (None, "null", "None", "", "unavailable", "unknown"):
-            # A missing reading must NOT be treated as 0degC — that makes the room
-            # look freezing (defeating overheat detection and driving a bogus
-            # heat-up). Skip this zone for this cycle; the TRV keeps its last RAMSES
-            # setpoint until a real temperature returns.
-            _log(f"{room_name}: temperature unavailable — skipping this cycle (TRV holds last setpoint)",
-                 level="WARNING", log_buffer=log_buffer)
-            return
-        dev_temp = float(temp_str)
 
         setpoint_str = dev_radiator.states.get("setpointHeat", "0")
         dev_setpoint = 0.0 if setpoint_str in (None, "null", "None", "", "unavailable", "unknown") else float(setpoint_str)
@@ -2017,6 +2391,8 @@ def process_room_temperature(
         wins = boost_wins(room_name, is_boost, timed_boost_active, timed_boost_rooms, is_away)
         since = boost_since_for(room_name, is_boost, boost_since, timed_boost_active,
                                 timed_boost_rooms, timed_boost_since)
+        hold_key = str(getattr(dev_radiator, "id", ""))
+        cancel_held = bool(cancel_boost_holds) and hold_key in cancel_boost_holds
         if wins and hand_set_before(dev_radiator, since):
             if _MANUAL_ANNOUNCED.pop(room_name, None) is not None:
                 _log(f"{room_name}: the boost replaces the setting made by hand.",
@@ -2024,33 +2400,57 @@ def process_room_temperature(
         elif door_shut_beats_hand(room_name, dev_radiator):
             # Said once for each change made by hand, and only while that change would
             # otherwise have been held.
-            key = str(dev_radiator.states.get("setpointChangedAt", ""))
-            if (manual_hold_end_epoch(dev_radiator, plan_hours) is not None
-                    and _DOOR_BEAT_ANNOUNCED.get(room_name) != key):
-                _DOOR_BEAT_ANNOUNCED[room_name] = key
-                _MANUAL_ANNOUNCED.pop(room_name, None)
-                _log(f"{room_name} was set by hand, but its sliding door is shut, so the "
-                     f"heating plugin puts it back on its plan.", log_buffer=log_buffer)
+            announce_door_beat(room_name, dev_radiator, plan_hours, log_buffer=log_buffer)
+        elif cancel_held and hand_set_before(dev_radiator, cancel_boost_since):
+            # Cancel Timed Boost was given after that change, so it is the newer
+            # instruction, as a boost started after a change is.
+            if _MANUAL_ANNOUNCED.pop(room_name, None) is not None:
+                _log(f"{room_name}: Cancel Timed Boost replaces the setting made by hand.",
+                     log_buffer=log_buffer)
         elif check_manual_hold(room_name, dev_radiator, plan_hours, log_buffer=log_buffer):
+            # A change made by hand after Cancel Timed Boost gets its hour, and the room
+            # goes back to its plan after it, not to 12 (review 07-12-2026, finding 1).
+            if cancel_boost_holds is not None:
+                cancel_boost_holds.pop(hold_key, None)
             return
 
-        # An old reading is as bad as a missing one: skip the zone and leave the
-        # valve where it is. Warn once when the zone goes quiet, once when it returns.
-        age = zone_reading_age_minutes(dev_radiator)
-        if age is not None and age > ZONE_STALE_MINUTES:
-            if not _ZONE_STALE_LATCH.get(room_name):
-                _ZONE_STALE_LATCH[room_name] = True
-                if age == float("inf"):
-                    heard = "no temperature has been reported for this zone yet"
-                else:
-                    heard = f"no temperature has been reported for this zone for {age:.0f} minutes"
-                _log(f"{room_name}: {heard}, so its reading of {dev_temp:.1f} degC may be out "
-                     f"of date. The radiator stays at its last setting until the zone reports "
-                     f"again.", level="WARNING", log_buffer=log_buffer)
-            return
-        if _ZONE_STALE_LATCH.pop(room_name, None):
-            _log(f"{room_name}: the zone is reporting again, so the heating is back in control of it.",
-                 log_buffer=log_buffer)
+        # Cancel Timed Boost holds its rooms at 12 until each room's plan next changes
+        # (1.23.0). It is a hold like a plan, not a rule above the others (review
+        # 07-12-2026, findings 1, 4, 8 and 20): an open window beats it (above), and Away,
+        # a boost or a change made by hand after the cancel ends it for good.
+        if cancel_held:
+            if (is_away or wins
+                    or hand_changed_after(dev_radiator, cancel_boost_since)):
+                cancel_boost_holds.pop(hold_key, None)
+            elif apply_cancel_hold(dev_radiator, cancel_boost_holds, log_buffer=log_buffer):
+                return
+
+        # A missing or out-of-date temperature is not a reading (review 07-12-2026,
+        # findings 9, 21, 36 and 115). The room still follows its plan and every rule
+        # but one: Away, a boost, both-out, the mild-weather cut-off, the end of a hold
+        # made by hand and the Conservatory's door all apply, and its timed setting is
+        # renewed as usual. Only the overheat rule needs a temperature. It is skipped,
+        # and a cut it had made is released, so the radiator is not left turned down.
+        # The valve holds the setting by its own sensor. Until 07-12-2026 such a zone was
+        # skipped altogether, which froze whatever had last been sent, an overheat cut
+        # or a hand setting included, and its timed setting lapsed to the timetable.
+        temp_str = dev_radiator.states.get("temperatureInput1")
+        try:
+            dev_temp = (None if temp_str in (None, "null", "None", "", "unavailable", "unknown")
+                        else float(temp_str))
+        except (TypeError, ValueError):
+            dev_temp = None
+        if dev_temp is None:
+            _note_zone_reading(room_name, "missing", log_buffer=log_buffer)
+        else:
+            age = zone_reading_age_minutes(dev_radiator)
+            if age is not None and age > ZONE_STALE_MINUTES:
+                _note_zone_reading(room_name, "stale", age, dev_temp, log_buffer=log_buffer)
+                dev_temp = None
+            else:
+                _note_zone_reading(room_name, None, log_buffer=log_buffer)
+        if dev_temp is None:
+            _release_overheat_hold(overheat_monitor, room_name, None)
 
     except KeyError:
         _log(f"ERROR: RAMSES device {ha_device_id} not found for {room_name}", level="ERROR", log_buffer=log_buffer)
@@ -2122,6 +2522,13 @@ def process_room_temperature(
                 boost=boost_applies
             )
         is_passive = False
+        # The Conservatory's shut sliding door holds it at 12, and an overheat cut must
+        # not lift it above that: the room rules are skipped while the overheat rule acts,
+        # so the cut used to give max(12, plan - 6), 14 on a plan of 20 (review
+        # 07-12-2026, finding 37).
+        if (is_overheating and special_rules is conservatory_special_rules
+                and _slide_door_reads_shut()):
+            adjusted_temp = min(adjusted_temp, CONSERVATORY_DOOR_SHUT_TEMP)
         if is_overheating:
             new_temp        = adjusted_temp
             overheat_amount = overheat_amt
@@ -2174,7 +2581,10 @@ def process_room_temperature(
     # Also the second chance for a 6am start that only powered the thermostat, or a
     # command the thermostat did not confirm (1.21.0): floor_heat_on sends nothing
     # while the thermostat already reports Heat at the morning temperature.
-    if floor_heat_device and floor_heat_restore_enabled and not is_away:
+    # Not while a contact cannot be read (review 07-12-2026, finding 58): plugin.py's
+    # window interlock keeps the floor off then, and the two must not take turns.
+    if (floor_heat_device and floor_heat_restore_enabled and not is_away
+            and not unknown_contacts):
         try:
             floor_heat_on(log_buffer=log_buffer)
         except Exception as e:

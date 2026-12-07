@@ -63,6 +63,7 @@ if "schedules" not in sys.modules:
 
 import heating_logic as hl        # noqa: E402
 import plugin as plugin_mod       # noqa: E402
+from house_clock import house_now  # noqa: E402
 
 _FMT = "%Y-%m-%d %H:%M"
 
@@ -75,7 +76,7 @@ class FakeZone:
         until = (datetime.now() + timedelta(minutes=ends_in)).strftime(_FMT) if ends_in is not None else ""
         self.states = {"temperatureInput1": "19.0", "setpointHeat": setpoint,
                        "zoneMode": mode, "zoneOverrideUntil": until,
-                       "lastSeen": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+                       "lastSeen": house_now().strftime("%Y-%m-%d %H:%M:%S")}
 
 
 class FakeRamses:

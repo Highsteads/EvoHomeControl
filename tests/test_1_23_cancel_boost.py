@@ -27,6 +27,11 @@ def controller(hours=1):
     p._save_setpoint_cache = Mock()
     p._fire_event = Mock()
     p._log_boost_revert_summary = Mock()
+    # Neither the summer shut-off nor Away is on: either would end the boost without
+    # the 12-degree hold (review 07-12-2026, findings 1, 4 and 8).
+    p.pluginPrefs = {}
+    p._summer_lockout_active = lambda: False
+    p._away_mode_on = lambda: False
     return p
 
 

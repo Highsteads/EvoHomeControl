@@ -12,6 +12,7 @@ import unittest
 from datetime import date, datetime, timedelta
 
 from test_timed_overrides import FakeZone, _Base, _indigo, hl, plugin_mod
+from house_clock import house_now
 
 _STAMP = "%Y-%m-%d %H:%M:%S"
 # A day that is 16 until 7am, 20 until 10pm, then 16 again.
@@ -87,7 +88,7 @@ class TestHoldIsSaidOnce(unittest.TestCase):
         hl.set_hand_hold_minutes(hl.HAND_HOLD_DEFAULT_MINS)
 
     def test_one_line_when_it_starts_and_one_when_it_ends(self):
-        dev = _hand(FakeZone(), datetime.now() - timedelta(minutes=5))
+        dev = _hand(FakeZone(), house_now() - timedelta(minutes=5))
         flat = [20] * 24
         for _ in range(3):
             self.assertTrue(hl.check_manual_hold("Bedroom 2", dev, flat))
@@ -123,13 +124,13 @@ class TestHeatingSeason(_Base):
 
     def test_a_room_changed_by_hand_is_not_put_back(self):
         # Ending in 10 minutes would normally be renewed; set by hand it is left alone.
-        zone = _hand(FakeZone(ends_in=10), datetime.now() - timedelta(minutes=3))
+        zone = _hand(FakeZone(ends_in=10), house_now() - timedelta(minutes=3))
         self._run(zone)
         self.assertEqual(self.ramses.calls, [])
         self.assertEqual(self.permanent, [])
 
     def test_the_same_room_set_by_indigo_is_renewed(self):
-        zone = _hand(FakeZone(ends_in=10), datetime.now() - timedelta(minutes=3))
+        zone = _hand(FakeZone(ends_in=10), house_now() - timedelta(minutes=3))
         zone.states["setpointSource"] = "indigo"
         self._run(zone)
         self.assertEqual(len(self.ramses.calls), 1)
@@ -189,7 +190,7 @@ class TestSummerHoldEnds(_Base):
     def test_a_room_changed_by_hand_is_left_alone_in_summer(self):
         self._zones(setpoint="8.0", mode="temporary override")
         room = _indigo.devices[hl.DEV_BEDROOM_3_ID]
-        _hand(room, datetime.now() - timedelta(minutes=2), setpoint="19.0")
+        _hand(room, house_now() - timedelta(minutes=2), setpoint="19.0")
         self._plugin()._apply_summer_off()
         self.assertNotIn(hl.DEV_BEDROOM_3_ID, [c[1] for c in self.ramses.calls])
         self.assertEqual(len(self.ramses.calls), len(hl.ALL_RADIATOR_IDS) - 1)

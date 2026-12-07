@@ -107,6 +107,7 @@ if "schedules" not in sys.modules:
 
 import heating_logic as hl        # noqa: E402
 import plugin as plugin_mod       # noqa: E402
+from house_clock import house_ago   # noqa: E402
 
 # The module name mock.patch needs for the plugin's own `datetime` symbol.
 _PLUGIN = plugin_mod.__name__
@@ -1163,8 +1164,8 @@ class _Zone:
         self.enabled = enabled
         self.states = {"temperatureInput1": temp}
         if seen_mins_ago is not None:
-            self.states["lastSeen"] = (datetime.now() - timedelta(minutes=seen_mins_ago)
-                                       ).strftime("%Y-%m-%d %H:%M:%S")
+            # A zone time: on the house clock, as RAMSES ESP gives it.
+            self.states["lastSeen"] = house_ago(seen_mins_ago)
 
 
 class TestRoomReading(unittest.TestCase):

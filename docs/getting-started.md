@@ -56,6 +56,8 @@ The mode variables are six Indigo variables of your own, which the plugin reads 
 | Bedroom 3 guest | `true` when a guest is in Bedroom 3 |
 | Temperature offset | Nothing — the plugin writes the weather adjustment into it for you to see |
 
+For the five switches it ignores spaces and capitals, and takes `yes`, `true`, `on` or `1` as on, whichever the table shows.
+
 The plugin also keeps a record of the highest and lowest outdoor temperature it has seen, with the date and time of each, in four variables it finds by name. Create them with exactly these names: `Average_Outside_Temp_Highest`, `Average_Outside_Temp_Highest_Time`, `Average_Outside_Temp_Lowest` and `Average_Outside_Temp_Lowest_Time`. All four can start empty: the first outdoor reading fills the Highest and Lowest ones.
 
 ### schedules.py — how warm each room should be

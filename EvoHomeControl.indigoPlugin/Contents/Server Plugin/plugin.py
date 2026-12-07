@@ -4,8 +4,8 @@
 # Description: EvoHome Heating Controller — Indigo plugin main class
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
-# Date:        30-11-2026 UK
-# Version:     1.35.2
+# Date:        07-12-2026 UK
+# Version:     1.35.3
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -235,8 +235,13 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.2"
+PLUGIN_VERSION  = "1.35.3"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
+
+# The Boost variable has no end of its own, and while it is yes the boosted rooms skip
+# the overheat rule. After this long one warning says so (review 07-12-2026, finding 35).
+# Ending it is left to whoever set it.
+BOOST_VARIABLE_REMINDER_HOURS = 4
 
 # En Suite humidity reading — used only to LOG what the drying run achieved, never
 # to decide whether it runs. A reading older than this is reported as unknown: a
@@ -326,6 +331,21 @@ def _atomic_write_json(path, obj, **dump_kwargs):
 # and from Indigo's callback thread (actions, menus). One lock around taking the
 # snapshot AND writing it, so an older snapshot can never land after a newer one.
 _STATE_WRITE_LOCK = threading.RLock()
+
+# The timed boost's fields and the Cancel Timed Boost holds are written from the tick
+# thread (expiry, the heating cycle) and from Indigo's callback thread (actions, menus).
+# One lock around each change of them, so a start landing in the middle of an expiry
+# cannot leave a boost running with no end time (review 07-12-2026, finding 29). Always
+# taken after self._cycle_lock where both are needed, never before it; events are fired
+# and cycles asked for outside it.
+_BOOST_LOCK = threading.RLock()
+
+
+def _mode_flag(value):
+    """One reading of a mode variable for every caller (review 07-12-2026, finding 39):
+    spaces and case ignored, and yes, true, on or 1 all mean on, whichever the variable
+    normally holds. Away was read with spaces stripped in one place and not another."""
+    return str(value).strip().lower() in ("true", "yes", "on", "1")
 
 # Ecowitt sensor device IDs come entirely from PluginConfig.xml
 # (ecowittDeviceId = outdoor, ecowittIndoorDeviceId = indoor). A blank field
@@ -838,16 +858,30 @@ class Plugin(indigo.PluginBase):
         requested = self.store.get("cycle_requests", 0)
         if (now - self.store["last_heating_cycle"] >= run_interval_secs
                 or requested != self.store.get("cycle_requests_served", 0)):
-            self._run_heating_cycle()
-            self.store["last_heating_cycle"]    = now
-            self.store["cycle_requests_served"] = requested
+            # A cycle that fails is logged once for each different fault, with its
+            # traceback, and runs again when it is next due, like any other: the time
+            # and the request count are recorded whatever happened (review 07-12-2026,
+            # findings 6 and 150). It used to run again on the next 30-second tick, or
+            # about every second once a cycle had been asked for, with a full traceback
+            # each time.
+            minutes = max(1, int(run_interval_secs // 60))
+            try:
+                self._run_guarded(
+                    "Cycle", "heating cycle", self._run_heating_cycle,
+                    after=(f"It runs again at the next heating check, in "
+                           f"{minutes} minute{'' if minutes == 1 else 's'}, or sooner if "
+                           f"one is asked for."))
+            finally:
+                self.store["last_heating_cycle"]    = now
+                self.store["cycle_requests_served"] = requested
 
-    def _run_guarded(self, tag, what, check):
+    def _run_guarded(self, tag, what, check, after=None):
         """Run one per-tick check so that a fault in it cannot stop the rest of the tick,
         the heating cycle above all. The fault is logged once, with its traceback, and
         again only if it changes; when the check works again that is said once too. Every
         30 seconds a lasting fault would otherwise put 2,880 identical errors a day in the
-        shared event log. StopThread is never caught: Indigo uses it to stop the plugin."""
+        shared event log. StopThread is never caught: Indigo uses it to stop the plugin.
+        `after` says what happens next, for a step that is not a per-tick check."""
         store  = self.store if isinstance(getattr(self, "store", None), dict) else {}
         faults = store.setdefault("tick_faults", {})
         try:
@@ -859,9 +893,13 @@ class Plugin(indigo.PluginBase):
             key = f"{type(e).__name__}: {e}"
             if faults.get(tag) != key:
                 faults[tag] = key
-                _log(f"[{tag}] The {what} failed ({key}). The heating cycle carries on; the "
-                     f"check is tried again every {POLL_SLEEP_SECS} seconds and this is not "
-                     f"repeated unless the fault changes.\n{traceback.format_exc()}",
+                if after is None:
+                    after = (f"The heating cycle carries on; the check is tried again every "
+                             f"{POLL_SLEEP_SECS} seconds and this is not repeated unless the "
+                             f"fault changes.")
+                else:
+                    after = f"{after} This is not repeated unless the fault changes."
+                _log(f"[{tag}] The {what} failed ({key}). {after}\n{traceback.format_exc()}",
                      level="ERROR")
             return
         if faults.pop(tag, None) is not None:
@@ -973,24 +1011,35 @@ class Plugin(indigo.PluginBase):
         # to any runIntervalMins value.
         do_hourly = (self.store.get("last_header_hour") != hour)
         if do_hourly:
-            self._log_hourly_header(outdoor_temp, temp_offset)
+            # Recorded first and run guarded (review 07-12-2026, finding 6): a header that
+            # raised left the hour unrecorded, so every cycle tried it again and none
+            # reached the rooms.
             self.store["last_header_hour"] = hour
+            self._run_guarded(
+                "Header", "hourly log header",
+                lambda: self._log_hourly_header(outdoor_temp, temp_offset),
+                after="The rooms are still processed, and it is tried again next hour.")
 
         # Process all 12 rooms
         run_interval = self._run_interval_mins()
         self._process_all_rooms(hour, minute, temp_offset, outdoor_temp, run_interval,
                                 force_hourly=do_hourly)
-        self._record_boost_outcome()
+        then = "The heating cycle carries on, and it is tried again at the next heating check."
+        self._run_guarded("BoostOutcome", "record of the timed boost's result",
+                          self._record_boost_outcome, after=then)
 
         # Save state
         self.overheat.save_history()
         self._save_setpoint_cache()
 
         # Write log files
-        self._flush_log_buffers(do_hourly)
+        self._run_guarded("LogFiles", "writing of the plugin's log files",
+                          lambda: self._flush_log_buffers(do_hourly), after=then)
 
         # Update heatingController device states
-        self._update_controller_device(outdoor_temp, temp_offset)
+        self._run_guarded("Controller", "update of the Heating Controller device",
+                          lambda: self._update_controller_device(outdoor_temp, temp_offset),
+                          after=then)
 
         if self.debug:
             _log(f"[Debug] Cycle complete — {datetime.now().strftime('%H:%M:%S')}")
@@ -1019,6 +1068,9 @@ class Plugin(indigo.PluginBase):
 
         # En Suite special rules need access to self.store
         en_suite_rules = functools.partial(en_suite_special_rules, store=self.store)
+        # A room's Cancel Timed Boost hold can end during the pass (a change made by hand,
+        # Away, a boost or its time being up); saved once afterwards.
+        holds_before = dict(self.store.get("cancel_boost_holds") or {})
 
         common = dict(
             current_hour         = hour,
@@ -1039,6 +1091,7 @@ class Plugin(indigo.PluginBase):
             timed_boost_since    = self.store.get("timed_boost_started"),
             boost_since          = self.store.get("boost_started"),
             cancel_boost_holds   = self.store.setdefault("cancel_boost_holds", {}),
+            cancel_boost_since   = self.store.get("cancel_boost_since"),
             force_log_override   = force_hourly,
             # Quiet by default: the hourly table still goes to the plugin's own
             # daily log, just not into the shared estate event log.
@@ -1170,6 +1223,12 @@ class Plugin(indigo.PluginBase):
             **common,
         )
 
+        if (self.store.get("cancel_boost_holds") or {}) != holds_before:
+            with _BOOST_LOCK:
+                if not self.store.get("cancel_boost_holds"):
+                    self.store["cancel_boost_since"] = None
+                self._save_state()
+
     # -----------------------------------------------------------------------
     # Timed boost
     # -----------------------------------------------------------------------
@@ -1221,7 +1280,11 @@ class Plugin(indigo.PluginBase):
 
     def _current_hand_holds(self):
         """Rooms held by hand now. A setting made before a running timed boost started
-        is not a hold where the boost decides the room: the boost has replaced it."""
+        is not a hold where the boost decides the room: the boost has replaced it. The
+        same goes for one made before Cancel Timed Boost in a room that hold still covers,
+        and a room with a window or outside door open is not held either: the open window
+        beats the hand setting (review 07-12-2026, findings 20 and 31). The same rules as
+        the heating cycle, so the page and the radiators agree."""
         is_boost = bool(self.store.get("is_boost"))
         timed    = bool(self.store.get("timed_boost_active"))
         replaced = {}
@@ -1236,8 +1299,16 @@ class Plugin(indigo.PluginBase):
                     schedules.TIMED_BOOST_ROOMS, self.store.get("timed_boost_started"))
                 if since is not None:
                     replaced[room] = since
+        cancel_since = self.store.get("cancel_boost_since")
+        if isinstance(cancel_since, (int, float)) and not isinstance(cancel_since, bool):
+            holds = heating_logic.valid_cancel_holds(self.store.get("cancel_boost_holds"))
+            for dev_id, room, _plan in _room_plans():
+                if str(dev_id) in holds:
+                    replaced.setdefault(room, float(cancel_since))
+        open_rooms = {room for room, (windows, doors) in heating_logic.ROOM_CONTACTS.items()
+                      if any(_contact_is_open(dev_id) for dev_id in windows + doors)}
         return heating_logic.hand_holds(_room_plans(), indigo.devices,
-                                        replaced_before=replaced)
+                                        replaced_before=replaced, open_rooms=open_rooms)
 
     def _start_timed_boost(self, hours):
         """Activate timed boost for 1 or 2 hours on TIMED_BOOST_ROOMS."""
@@ -1246,31 +1317,59 @@ class Plugin(indigo.PluginBase):
                  "Use 'Force Heating On (24h)' first if you need heat now.",
                  level="WARNING")
             return
-        expiry = _now_aware() + timedelta(hours=hours)
-        self.store["cancel_boost_holds"] = {}
-        self.store["timed_boost_active"] = True
-        self.store["timed_boost_expiry"] = expiry
-        self.store["timed_boost_hours"]  = hours
-        self.store["timed_boost_started"] = time.time()
-        self.store["timed_boost_outcome"] = {}
-        rooms  = ", ".join(sorted(schedules.TIMED_BOOST_ROOMS))
-        _log(f"[TimedBoost] {hours}h boost started — "
-             f"expires at {_local_clock(expiry)} — rooms: {rooms}")
-        self._save_state()
+        with _BOOST_LOCK:
+            expiry = _now_aware() + timedelta(hours=hours)
+            self.store["cancel_boost_holds"]  = {}
+            self.store["cancel_boost_since"]  = None
+            self.store["timed_boost_expiry"]  = expiry
+            self.store["timed_boost_hours"]   = hours
+            self.store["timed_boost_started"] = time.time()
+            self.store["timed_boost_outcome"] = {}
+            self.store["timed_boost_active"]  = True
+            rooms  = ", ".join(sorted(schedules.TIMED_BOOST_ROOMS))
+            _log(f"[TimedBoost] {hours}h boost started — "
+                 f"expires at {_local_clock(expiry)} — rooms: {rooms}")
+            self._save_state()
         self._request_cycle()
         self._fire_event("timedBoostStarted")
 
     def _cancel_timed_boost(self, reason="expired"):
-        """A manual cancel holds every radiator at 12 until its next plan change."""
+        """End the timed boost. A manual cancel while a boost runs holds every radiator at
+        12 until its next plan change, as a plan would: an open window, Away, a boost and
+        a change made by hand after the cancel all beat it (see process_room_temperature).
+
+        With no boost running a manual cancel changes nothing (review 07-12-2026,
+        findings 27 and 120): it used to turn the whole house down to 12. With the
+        summer shut-off or Away on, the boost ends without the 12-degree hold: those
+        decide the rooms."""
         manual = reason in ("manual cancel", "menu cancel")
-        with self._cycle_lock if manual else nullcontext():
+        ended = False
+        with (self._cycle_lock if manual else nullcontext()), _BOOST_LOCK:
             was_active = self.store.get("timed_boost_active", False)
+            if not was_active and manual:
+                _log("[TimedBoost] No timed boost is running, so nothing was cancelled.")
+                return
+            if reason == "timer expired":
+                # Looked at again under the lock: a boost started since the expiry check
+                # read the old one is left running.
+                expiry = self.store.get("timed_boost_expiry")
+                if not was_active or (expiry and _now_aware() < _as_aware(expiry)):
+                    return
+            ended = was_active
             self.store["timed_boost_active"] = False
             self.store["timed_boost_expiry"] = None
             self.store["timed_boost_hours"] = 0
             self.store["timed_boost_started"] = None
             self.store["timed_boost_outcome"] = {}
-            if manual:
+            if manual and self._summer_lockout_active():
+                self._save_state()
+                _log("[TimedBoost] Cancelled. The summer shut-off is on, so the radiators "
+                     "stay at 8 degrees.")
+            elif manual and self._away_mode_on():
+                self._save_state()
+                _log("[TimedBoost] Cancelled. Away is on, so the rooms take their Away "
+                     "setting rather than 12 degrees.")
+            elif manual:
                 now = time.time()
                 holds = {}
                 for dev_id, room, plan in _room_plans():
@@ -1283,6 +1382,9 @@ class Plugin(indigo.PluginBase):
                         plan = schedules.Bedroom_3_Guest
                     holds[str(dev_id)] = heating_logic.next_plan_change(plan, now)
                 self.store["cancel_boost_holds"] = holds
+                # When the cancel was given: a change made by hand before it is replaced
+                # by the hold, and one made after it ends that room's hold.
+                self.store["cancel_boost_since"] = now
                 # Persist before dispatch so a restart cannot lose the user's intent.
                 self._save_state()
                 for dev_id in ALL_RADIATOR_IDS:
@@ -1299,46 +1401,51 @@ class Plugin(indigo.PluginBase):
                              f"12 degrees: {exc}", level="WARNING")
                 self._save_setpoint_cache()
                 _log("[TimedBoost] Cancel requested: all radiators are being set to 12 degrees "
-                     "until each room's next scheduled temperature change.")
+                     "until each room's next scheduled temperature change, unless a window is "
+                     "open, Away comes on, a boost is asked for or a room is changed by hand.")
             elif was_active:
                 self._save_state()
                 _log(f"[TimedBoost] Cancelled ({reason}) - rooms reverting to schedule")
                 self._log_boost_revert_summary()
-            if was_active:
-                self._fire_event("timedBoostEnded")
-            self._request_cycle()
+        if ended:
+            self._fire_event("timedBoostEnded")
+        self._request_cycle()
 
     def _check_timed_boost_expiry(self):
-        """Cancel timed boost if its expiry datetime has passed."""
+        """Cancel timed boost if its expiry datetime has passed. A boost marked running
+        with no end time has nothing that could end it, so it is ended too (review
+        07-12-2026, finding 29). _cancel_timed_boost looks again under its lock."""
         if not self.store["timed_boost_active"]:
             return
         expiry = self.store.get("timed_boost_expiry")
-        if expiry and _now_aware() >= _as_aware(expiry):
+        if not expiry or _now_aware() >= _as_aware(expiry):
             self._cancel_timed_boost("timer expired")
 
     def _log_boost_revert_summary(self):
-        """Log what each boosted room will revert to on the next cycle."""
-        now_hour = datetime.now().hour
-        try:
-            outdoor_temp = self.weather.get_outdoor_temp() if self.weather else None
-            from heating_logic import calculate_temp_offset
-            offset = calculate_temp_offset(outdoor_temp)
-            lines = ["[TimedBoost] Revert summary (next cycle setpoints):"]
-            for room_name in sorted(schedules.TIMED_BOOST_ROOMS):
-                sched_map = {
-                    "Dining Room":       schedules.Dining_Room,
-                    "Living Room Door":  schedules.Living_Room_Door,
-                    "Living Room Front": schedules.Living_Room_Front,
-                    "Hall Kitchen":      schedules.Hall_Kitchen,
-                }
-                sched = sched_map.get(room_name)
-                if sched:
-                    target = sched[now_hour] + offset
-                    lines.append(f"  {room_name:<22s}  -> {target:.0f}degC (schedule + offset)")
-            for line in lines:
-                _log(line)
-        except Exception:
-            pass  # non-critical
+        """Say which rooms the boost leaves. No temperatures (review 07-12-2026, findings
+        33 and 151): what each room gets turns on Away, guests, both-out, its windows,
+        hand settings and the overheat rule, which only the next heating check works out,
+        and the old list left the Conservatory out."""
+        rooms = sorted(schedules.TIMED_BOOST_ROOMS)
+        if not rooms:
+            return
+        back = ("goes back to its plan" if len(rooms) == 1
+                else "go back to their plans")
+        _log(f"[TimedBoost] {timetable_check.join_names(rooms)} {back} and the usual rules "
+             f"at the next heating check.")
+
+    def _end_cancel_holds(self, why, then):
+        """End every 12-degree hold from Cancel Timed Boost at once, and say why (review
+        07-12-2026, findings 1, 4 and 8). True when there were holds to end."""
+        with _BOOST_LOCK:
+            if not self.store.get("cancel_boost_holds"):
+                return False
+            self.store["cancel_boost_holds"] = {}
+            self.store["cancel_boost_since"] = None
+            self._save_state()
+        _log(f"[TimedBoost] {why}, so the 12-degree hold from Cancel Timed Boost has ended "
+             f"and {then}.")
+        return True
 
     # -----------------------------------------------------------------------
     # Whole-house summer shut-off
@@ -1498,7 +1605,12 @@ class Plugin(indigo.PluginBase):
                 _log(f"[Summer] Radiator {dev_id} not found: {e}", level="WARNING")
                 continue
             room, hours = plans.get(dev_id, (dev.name, [0] * 24))
-            if heating_logic.check_manual_hold(room, dev, hours):
+            # The Conservatory's shut sliding door beats a change made by hand in summer
+            # too (review 07-12-2026, finding 30), as it does in the heating cycle.
+            if heating_logic.door_shut_beats_hand(room, dev):
+                heating_logic.announce_door_beat(
+                    room, dev, hours, then="puts it back to 8 degrees for the summer")
+            elif heating_logic.check_manual_hold(room, dev, hours):
                 continue
             target = RADIATORS_OFF_TEMP
             if drying and dev_id == DEV_EN_SUITE_ID:
@@ -1788,8 +1900,9 @@ class Plugin(indigo.PluginBase):
 
     def _away_mode_on(self):
         """Read the Away variable now. The heating cycle's copy in self.store is not
-        refreshed during the summer shut-off, which is when the drying run runs."""
-        return str(get_variable_value(VAR_HOME_AWAY_ID, "false")).strip().lower() == "true"
+        refreshed during the summer shut-off, which is when the drying run runs. Read
+        the same way as the heating cycle reads it (_mode_flag)."""
+        return _mode_flag(get_variable_value(VAR_HOME_AWAY_ID, "false"))
 
     def _en_suite_humidity(self):
         """The En Suite humidity, or None when no reading is worth trusting."""
@@ -1887,39 +2000,39 @@ class Plugin(indigo.PluginBase):
     def _en_suite_window_is_shut(self):
         """True only when the window contact positively reports SHUT.
 
-        Deliberately NOT heating_logic._contact_is_open, which answers "closed" on
-        any error because that is the safer side for ordinary heating. It is the
-        wrong side here: an unreadable sensor would leave the radiator at the drying
-        temperature into an open window for five hours. Heating the garden is the
-        expensive error and a damp towel is the cheap one, so a doubtful read stops
-        the run - and warns, because a guard that silently switches a feature off is
-        worse than one that fails loudly.
+        Read through heating_logic.contact_reading, the one reader every contact goes
+        through (review 07-12-2026, findings 7, 58 and 116), with the owning plugin
+        checked as well. Ordinary heating treats an unknown window as shut; here an
+        unknown reading stops the run, because an unreadable sensor would leave the
+        radiator at the drying temperature into an open window for five hours. Heating
+        the garden is the expensive error and a damp towel is the cheap one, so a
+        doubtful read stops the run - and warns, because a guard that silently switches
+        a feature off is worse than one that fails loudly.
         """
-        try:
-            dev = indigo.devices[DEV_EN_SUITE_WINDOW_ID]
-        except Exception:
-            self._warn_window_once("its window sensor is missing from Indigo")
-            return False
-        if not dev.enabled:
-            self._warn_window_once("its window sensor is disabled")
-            return False
-        try:
-            owner = indigo.server.getPlugin(dev.pluginId)
-            if owner.isInstalled() and not owner.isRunning():
-                self._warn_window_once("the plugin that owns its window sensor is stopped")
-                return False
-        except Exception:
-            pass
-        if str(dev.states.get("availability", "online")).strip().lower() == "offline":
-            self._warn_window_once("zigbee2mqtt reports its window sensor offline")
-            return False
-        contact = dev.states.get("contact")
-        if contact is None:
-            self._warn_window_once("its window sensor has never said whether it is open")
+        state, why = heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID, check_owner=True)
+        if state == "unknown":
+            self._warn_window_once(f"its window sensor {why}")
             return False
         self._warn_window_once(None)
-        # zigbee2mqtt reports contact False for an OPEN window.
-        return str(contact).strip().lower() not in ("false", "0", "open")
+        return state == "shut"
+
+    def _warn_floor_window_once(self, why):
+        """Say once that the floor heating is kept off because the En Suite window
+        sensor cannot be read, and once when it can again (review 07-12-2026, finding
+        58). `why` finishes "the sensor ..."; None means the sensor reads again."""
+        before = self.store.get("en_suite_floor_window_warned")
+        if why is None:
+            if before:
+                self.store["en_suite_floor_window_warned"] = None
+                _log("[EnSuiteWindow] The En Suite window sensor is reporting again, so the "
+                     "floor heating follows the morning schedule again.")
+            return
+        if before == why:
+            return
+        self.store["en_suite_floor_window_warned"] = why
+        _log(f"[EnSuiteWindow] The En Suite window sensor {why}, so the floor heating is "
+             f"kept off until it reports again: an open window could not be seen.",
+             level="WARNING")
 
     @staticmethod
     def _drying_points(n):
@@ -2230,12 +2343,14 @@ class Plugin(indigo.PluginBase):
             self._save_state()
 
         # Early floor start (1.31.0): from the floor's start hour until 6am the floor
-        # heating alone is on. Not while away, and not while the window is open - it
-        # starts on the first tick after the window shuts.
+        # heating alone is on. Not while away, and only with the window positively shut
+        # (review 07-12-2026, finding 58) - it starts on the first tick after the window
+        # shuts or its sensor reports again.
+        window = heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID)[0]
         if (floor_start <= hour < 6
                 and not away
                 and not self.store.get("en_suite_floor_early")
-                and not _contact_is_open(DEV_EN_SUITE_WINDOW_ID)):
+                and window == "shut"):
             self.store["en_suite_floor_early"] = True
             _log(f"[EnSuiteMorning] {_hour_words(hour)} — floor heating on early, ahead of "
                  f"the 6am morning schedule")
@@ -2248,12 +2363,15 @@ class Plugin(indigo.PluginBase):
         # Auto-start: 06:00-09:59, not already active, not cancelled by window today.
         # Not while the window is open (1.18.1): the window interlock would switch the
         # floor straight back off. It starts on the first tick after the window shuts.
+        # A window sensor that cannot be read does not stop the radiator's morning, as it
+        # does not stop ordinary heating, but the floor waits for a positive shut: the
+        # heating cycle turns it on once the sensor reports again.
         cancelled_today = self.store.get("en_suite_morning_cancelled_date") == today
         if (6 <= hour < 10
                 and not away
                 and not self.store["en_suite_morning_active"]
                 and not cancelled_today
-                and not _contact_is_open(DEV_EN_SUITE_WINDOW_ID)):
+                and window != "open"):
 
             # Every day, whatever the weather (1.20.0, CliveS: "I would like the
             # EnSuite to be 20 each day for the morning shower"). The warm-morning
@@ -2263,10 +2381,11 @@ class Plugin(indigo.PluginBase):
             _log(f"[EnSuiteMorning] 6am — starting {EN_SUITE_MORNING_TEMP:.0f}degC morning schedule")
             # Floor heating on through its thermostat (1.21.0); powers it first if the
             # switch is off, and the heating cycle then sets it once it has started.
-            try:
-                heating_logic.floor_heat_on()
-            except Exception as e:
-                _log(f"[EnSuiteMorning] Floor heat on error: {e}", level="ERROR")
+            if window == "shut":
+                try:
+                    heating_logic.floor_heat_on()
+                except Exception as e:
+                    _log(f"[EnSuiteMorning] Floor heat on error: {e}", level="ERROR")
             self._save_state()
             self._fire_event("enSuiteMorningStarted")
 
@@ -2293,10 +2412,17 @@ class Plugin(indigo.PluginBase):
         It used to happen only inside the radiator's heating cycle, after that cycle's
         early returns - a radiator held by hand, a missing temperature or a stale one -
         so on any of those the floor heated an open window until 10:00. The radiator is
-        left alone here: a hand-set radiator stays as it was set."""
-        if not _contact_is_open(DEV_EN_SUITE_WINDOW_ID):
+        left alone here: a hand-set radiator stays as it was set.
+
+        A window sensor that cannot be read (missing, offline, silent) keeps the floor
+        off as well, and says so once (review 07-12-2026, finding 58): it used to read
+        as shut, so the floor could heat an open window. The morning is not cancelled
+        for that: it carries on when the sensor reports again."""
+        state, why = heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID)
+        self._warn_floor_window_once(why if state == "unknown" else None)
+        if state == "shut":
             return
-        if self.store.get("en_suite_morning_active"):
+        if state == "open" and self.store.get("en_suite_morning_active"):
             self.store["en_suite_morning_active"]           = False
             self.store["en_suite_morning_cancelled_date"]   = datetime.now().strftime("%Y-%m-%d")
             self.store["en_suite_morning_cancelled_reason"] = "window_open"
@@ -2312,7 +2438,8 @@ class Plugin(indigo.PluginBase):
                      "Indigo, so an open window cannot switch the floor off", level="WARNING")
             return
         self._floor_missing_warned = False
-        heating_logic.floor_heat_off("window open")
+        heating_logic.floor_heat_off("window open" if state == "open"
+                                     else "the window sensor gives no reading")
 
     def _apply_floor_settings(self, prefs):
         """Hand the two floor settings to heating_logic; blank or wrong gives the
@@ -2462,16 +2589,62 @@ class Plugin(indigo.PluginBase):
             self.store["boost_started"] = time.time()
         if self.store.get("boost_started") != before:
             self._save_state()
+        # The Boost variable going to yes after Cancel Timed Boost is the newer request,
+        # so the cancel's 12-degree holds end (review 07-12-2026, findings 1, 4 and 8).
+        started = self.store.get("boost_started")
+        since   = self.store.get("cancel_boost_since")
+        if self.store["is_boost"] and self.store.get("cancel_boost_holds") and (
+                (not first and not was_boost)
+                or (isinstance(started, (int, float)) and isinstance(since, (int, float))
+                    and started > since)):
+            self._end_cancel_holds("The Boost variable is set to yes",
+                                   "the rooms go back to their plans, with the boosted "
+                                   "rooms at their boost temperature")
+
+    def _remind_boost_variable(self, now=None):
+        """Warn once when the Boost variable has been yes for more than
+        BOOST_VARIABLE_REMINDER_HOURS (review 07-12-2026, finding 35). Unlike a timed
+        boost it has no end, and while it lasts the boosted rooms skip the overheat rule.
+        Timed from when it went to yes or, where that is not known, from when this plugin
+        first saw it set."""
+        now = time.time() if now is None else now
+        if not self.store.get("is_boost"):
+            self.store["boost_seen_since"] = None
+            self.store["boost_reminded"]   = False
+            return
+        if self.store.get("is_away"):
+            # Away beats the boost, so no room is held at its boost temperature. The
+            # clock keeps running, and the reminder comes at the first read after Away
+            # ends.
+            return
+        since = self.store.get("boost_started")
+        if not isinstance(since, (int, float)) or isinstance(since, bool) or since <= 0:
+            since = self.store.get("boost_seen_since")
+            if since is None:
+                since = self.store["boost_seen_since"] = now
+        if (not self.store.get("boost_reminded")
+                and now - since > BOOST_VARIABLE_REMINDER_HOURS * 3600):
+            self.store["boost_reminded"] = True
+            _log(f"[Boost] The Boost variable has been set to yes for more than "
+                 f"{BOOST_VARIABLE_REMINDER_HOURS} hours, so the boosted rooms are still held "
+                 f"at their boost temperature and are not turned down when they get too "
+                 f"warm. Set it back to no once the boost is no longer wanted.",
+                 level="WARNING")
 
     def _read_mode_variables(self):
-        """Read current mode flags from Indigo variables into self.store."""
-        self.store["is_away"]     = get_variable_value(VAR_HOME_AWAY_ID,  "false").lower() == "true"
+        """Read current mode flags from Indigo variables into self.store, all through
+        _mode_flag. Away ends the 12-degree holds from Cancel Timed Boost: an empty
+        house takes its Away setting (review 07-12-2026, findings 1, 4 and 8)."""
+        self.store["is_away"]     = _mode_flag(get_variable_value(VAR_HOME_AWAY_ID, "false"))
+        if self.store["is_away"]:
+            self._end_cancel_holds("Away is on", "the rooms take their Away setting")
         was_boost = bool(self.store.get("is_boost"))
-        self.store["is_boost"]    = get_variable_value(VAR_BOOST_ID,      "no").lower()    == "yes"
+        self.store["is_boost"]    = _mode_flag(get_variable_value(VAR_BOOST_ID, "no"))
         self._note_boost_variable(was_boost)
-        self.store["is_both_out"] = get_variable_value(VAR_BOTH_OUT_ID,   "no").lower()    == "yes"
-        self.store["is_guest_2"]  = get_variable_value(VAR_GUEST_2_ID,    "false").lower() == "true"
-        self.store["is_guest_3"]  = get_variable_value(VAR_GUEST_3_ID,    "false").lower() == "true"
+        self._remind_boost_variable()
+        self.store["is_both_out"] = _mode_flag(get_variable_value(VAR_BOTH_OUT_ID, "no"))
+        self.store["is_guest_2"]  = _mode_flag(get_variable_value(VAR_GUEST_2_ID, "false"))
+        self.store["is_guest_3"]  = _mode_flag(get_variable_value(VAR_GUEST_3_ID, "false"))
 
     # -----------------------------------------------------------------------
     # Temperature records
@@ -2873,6 +3046,11 @@ class Plugin(indigo.PluginBase):
 
             self.store["cancel_boost_holds"] = heating_logic.valid_cancel_holds(
                 st.get("cancel_boost_holds", {}))
+            # When Cancel Timed Boost was given; kept only while one of its holds is.
+            saved_since = st.get("cancel_boost_since")
+            if (self.store["cancel_boost_holds"] and isinstance(saved_since, (int, float))
+                    and not isinstance(saved_since, bool) and saved_since > 0):
+                self.store["cancel_boost_since"] = float(saved_since)
 
             # When the Boost variable went to yes (1.32.0); dropped at the first read
             # of the variable if it is no longer yes.
@@ -3016,6 +3194,7 @@ class Plugin(indigo.PluginBase):
         force_exp  = self.store.get("summer_force_expiry")
         data = {
             "cancel_boost_holds":          self.store.get("cancel_boost_holds", {}),
+            "cancel_boost_since":          self.store.get("cancel_boost_since"),
             "timed_boost_active":           self.store["timed_boost_active"],
             "timed_boost_expiry":           expiry.isoformat() if expiry else None,
             "timed_boost_hours":            self.store.get("timed_boost_hours", 0),

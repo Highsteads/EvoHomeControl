@@ -5,7 +5,7 @@ nav_order: 4
 
 # Modes and boosts
 
-Most of the modes are Indigo variables, so anything in Indigo can switch them — a schedule, a trigger, a control page button, or a presence sensor. The plugin reads them at every heating check. None of them has any effect during the [summer shut-off](summer-shut-off.md), when the heating check does not run.
+Most of the modes are Indigo variables, so anything in Indigo can switch them — a schedule, a trigger, a control page button, or a presence sensor. The plugin reads them at every heating check. It ignores spaces and capitals, and takes `yes`, `true`, `on` or `1` as on for every one of them, so ` True ` and `yes` both switch on away mode. None of them has any effect during the [summer shut-off](summer-shut-off.md), when the heating check does not run.
 
 ## Away
 
@@ -29,7 +29,7 @@ Set the **Both out** variable to `yes` and every room's target drops by four deg
 
 ## Boost
 
-Set the **Boost** variable to `yes` and the living areas are heated to 22 degrees until you set it back to `no`:
+Set the **Boost** variable to `yes` and the living areas are heated to 22 degrees until you set it back to `no`. Unlike a timed boost it has no end of its own, so if it is left at `yes` for more than four hours the Event Log says so once, as a warning. That waits while away mode is on, because Away beats the boost:
 
 | Room | Boosted to |
 |---|---|
@@ -53,8 +53,10 @@ A room with a window or outside door open is not boosted either. It keeps its op
 
 A timed boost sets the **Conservatory** (only while its sliding door is open), **Dining Room**, **Hall Kitchen**, **Living Room Door** and **Living Room Front** to 22 degrees for one hour or two, then ends by itself. Start it from **Plugins → EvoHome Heating Controller → Start Timed Boost (1 hour)** or **(2 hours)**, or from the actions of the same names, which you can put on a control page button.
 
-- **Cancel Timed Boost** ends it early and sets all twelve radiators to 12 degrees until each room's next scheduled temperature change. The hold survives a restart, and a new timed boost clears it. Open-window protection still wins. A room whose plan has no temperature changes resumes its plan at midnight.
-- When it ends, the Event Log lists the temperature each room goes back to.
+- **Cancel Timed Boost** ends it early and sets all twelve radiators to 12 degrees until each room's next scheduled temperature change. The hold survives a restart. It gives way as a plan would: an open window or door still takes a room down to 8 degrees, a temperature set by hand after the cancel is left alone for its usual hold time and the room then goes back to its plan, and switching away mode on, setting Boost to `yes` or starting a new timed boost ends the hold in every room. A room whose plan has no temperature changes resumes its plan at midnight.
+- If RAMSES ESP refuses one of those 12-degree settings, the Event Log says so once, the next heating checks try again, and the Event Log says when it gets through.
+- With no timed boost running, **Cancel Timed Boost** changes nothing and says so in the Event Log. With the summer shut-off or away mode on, it ends the boost without the 12-degree hold, because those decide the rooms then.
+- When a boost runs out by itself, the Event Log names the rooms that go back to their plans. It gives no temperatures, because what each room gets turns on away mode, guests, its windows, any temperature set by hand and the overheat rule, which the next heating check works out.
 - A timed boost carries on after the plugin or Indigo restarts, as long as its time has not run out.
 - It does not start during the summer shut-off. Use **Force Heating On (24 hours)** first if you need the heat.
 

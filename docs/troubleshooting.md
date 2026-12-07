@@ -32,7 +32,7 @@ Your Ecowitt outdoor sensor has stopped updating, so the plugin is using OpenWea
 
 ## The log says no temperature has been reported for a zone
 
-The room's temperature has not been reported for more than 45 minutes, so its temperature may be out of date and the plugin leaves its radiator where it is. When every room says so at once, the RAMSES ESP gateway has stopped: check that plugin and its gateway. When one room says so, check that radiator's valve and its batteries. The plugin says once in the Event Log when the room is reporting again. Just after RAMSES ESP is updated to 1.16.0, each room says it has not reported a temperature yet, until the controller next sends them a few minutes later.
+The room's temperature has not been reported for more than 45 minutes, so its temperature may be out of date and the plugin does not use it. The room follows its plan and every rule except the overheat one, and the radiator valve holds that setting by its own sensor. When every room says so at once, the RAMSES ESP gateway has stopped: check that plugin and its gateway. When one room says so, check that radiator's valve and its batteries. The plugin says once in the Event Log when the room is reporting again. Just after RAMSES ESP is updated to 1.16.0, each room says it has not reported a temperature yet, until the controller next sends them a few minutes later.
 
 ## The log says a room's controller timetable does not match its plan
 
@@ -60,9 +60,29 @@ Look at the plugin's own daily log for that room — the [How it works](how-it-w
 
 The room is warmer than its target although its radiator has been turned down for a while. Usually the warmth is from the sun or from inside the house. But a radiator valve stuck open, or one with flat batteries, looks exactly the same, and nothing tells the plugin whether the valve really closed. So if the room stays too warm for six hours, you get an alert anyway, at normal priority, saying both. Until version 1.25 no alert was sent at all.
 
-## The log says a room's temperature is unavailable and it is skipped
+## The log says the zone gives no temperature reading
 
-The RAMSES ESP plugin has no temperature reading for that radiator, so the plugin leaves it at its last target rather than guessing. It usually sorts itself out within a few minutes. If it goes on, look at the RAMSES ESP plugin and the radiator's batteries.
+The RAMSES ESP plugin has no temperature reading for that radiator. The plugin does not guess one: the room follows its plan and every rule except the overheat one, and the radiator valve holds that setting by its own sensor. It says so once, and again when the zone reports. It usually sorts itself out within a few minutes. If it goes on, look at the RAMSES ESP plugin and the radiator's batteries.
+
+## The log says a window or door sensor has not reported, is offline or has never said whether it is open
+
+The plugin cannot trust that sensor, so it does not take its window or door as open, and the room keeps its heating as if it were shut. For the Conservatory's sliding door the room follows its plan, neither held at 12 degrees for a shut door nor boosted for an open one. Check the sensor's battery and that zigbee2mqtt can see it. The Event Log says when it reports again. A sensor is not trusted once it has not been heard from for six hours. Most window sensors check in every hour or so even when nothing moves, but one that only reports when it opens or shuts would be counted as not reporting after six quiet hours.
+
+## The log says the En Suite floor heating is kept off until the window sensor reports again
+
+The plugin cannot read the En Suite window sensor, so it cannot see an open window, and the underfloor heating stays off until it can. The 6am morning still warms the radiator. Check the window sensor in Indigo and in zigbee2mqtt.
+
+## The log says the heating cycle failed
+
+Something went wrong in the heating check itself. The line gives the error, followed by the detail needed to find it, which is what to send if you ask for help. The plugin tries again at the next heating check rather than straight away, gives the error again only if it changes, and says *The heating cycle is working again* once it does.
+
+## The log says the Boost variable has been set to yes for more than 4 hours
+
+The Boost variable has no end of its own, unlike a timed boost, so the plugin mentions it once when it has been on that long. While it is on, the boosted rooms stay at their boost temperature and are not turned down when they get too warm. Set it back to `no` once you no longer want the boost.
+
+## Cancel Timed Boost did nothing
+
+No timed boost was running, so there was nothing to cancel, and the Event Log says so.
 
 ## A timed boost is "Ignored — whole-house summer shut-off is active"
 

@@ -18,6 +18,7 @@ import unittest
 from datetime import datetime, timedelta
 
 from test_timed_overrides import FakeZone, _Base, _indigo, hl, plugin_mod
+from house_clock import house_epoch, house_now
 
 _STAMP = "%Y-%m-%d %H:%M:%S"
 PLAN = [16] * 7 + [20] * 15 + [16] * 2
@@ -107,7 +108,7 @@ class TestTellingThemApart(unittest.TestCase):
 
     def test_held_rooms_are_listed_with_their_end_in_seconds(self):
         held, ours, fixed = FakeZone(dev_id=1), FakeZone(dev_id=2), FakeZone(dev_id=3)
-        made = datetime.now().replace(microsecond=0) - timedelta(minutes=10)
+        made = house_now().replace(microsecond=0) - timedelta(minutes=10)
         hl.note_sent(held, 8.0, when=made - timedelta(minutes=5))
         _through_indigo(held, made, setpoint="22.0")
         fixed.states.update({"setpointSource": "manual", "zoneMode": "permanent override",
@@ -116,10 +117,10 @@ class TestTellingThemApart(unittest.TestCase):
         out = hl.hand_holds(rooms, {1: held, 2: ours, 3: fixed})
         self.assertEqual(set(out), {"1", "3"}, "a room not held, and one that cannot be read, are left out")
         self.assertEqual(out["1"]["room"], "En Suite")
-        self.assertAlmostEqual(out["1"]["until"], (made + timedelta(minutes=60)).timestamp(), delta=1)
+        self.assertAlmostEqual(out["1"]["until"], house_epoch(made + timedelta(minutes=60)), delta=1)
         # 1.35.0: a permanent setting made at the controller ends after the same hour.
         self.assertEqual(out["3"]["room"], "Bathroom")
-        self.assertAlmostEqual(out["3"]["until"], (made + timedelta(minutes=60)).timestamp(), delta=1)
+        self.assertAlmostEqual(out["3"]["until"], house_epoch(made + timedelta(minutes=60)), delta=1)
         hl.set_hand_hold_minutes(0)
         self.assertEqual(hl.hand_holds(rooms, {3: fixed})["3"], {"room": "Bathroom", "until": None})
         import json
@@ -127,7 +128,7 @@ class TestTellingThemApart(unittest.TestCase):
 
     def test_a_hold_that_has_run_out_is_not_listed(self):
         dev = FakeZone(dev_id=1)
-        made = datetime.now() - timedelta(minutes=61)
+        made = house_now() - timedelta(minutes=61)
         hl.note_sent(dev, 8.0, when=made - timedelta(minutes=5))
         _through_indigo(dev, made, setpoint="22.0")
         self.assertEqual(hl.hand_holds(((1, "En Suite", PLAN),), {1: dev}), {})
@@ -243,8 +244,8 @@ class TestTheCycleLeavesItAlone(_Base):
 
     def test_a_room_turned_up_through_indigo_is_not_put_back(self):
         zone = FakeZone(ends_in=None)
-        hl.note_sent(zone, 8.0, when=datetime.now() - timedelta(minutes=6))
-        _through_indigo(zone, datetime.now() - timedelta(minutes=1))
+        hl.note_sent(zone, 8.0, when=house_now() - timedelta(minutes=6))
+        _through_indigo(zone, house_now() - timedelta(minutes=1))
         self._run(zone)
         self.assertEqual(self.ramses.calls, [])
         self.assertEqual(self.permanent, [])
@@ -252,8 +253,8 @@ class TestTheCycleLeavesItAlone(_Base):
 
     def test_our_own_setting_is_still_renewed(self):
         zone = FakeZone(setpoint="8.0", ends_in=10)
-        hl.note_sent(zone, 8.0, when=datetime.now() - timedelta(minutes=110))
-        _through_indigo(zone, datetime.now() - timedelta(minutes=110), setpoint="8.0",
+        hl.note_sent(zone, 8.0, when=house_now() - timedelta(minutes=110))
+        _through_indigo(zone, house_now() - timedelta(minutes=110), setpoint="8.0",
                         mode="temporary override")
         self._run(zone)
         self.assertEqual(len(self.ramses.calls), 1)
@@ -274,8 +275,8 @@ class TestSummerToo(_Base):
             _indigo.devices[dev_id] = FakeZone(dev_id=dev_id, setpoint="8.0")
         _indigo.devices[hl.DEV_EN_SUITE_FLOOR_HEAT_ID] = types.SimpleNamespace(onState=False)
         room = _indigo.devices[hl.DEV_BEDROOM_3_ID]
-        hl.note_sent(room, 8.0, when=datetime.now() - timedelta(minutes=10))
-        _through_indigo(room, datetime.now() - timedelta(minutes=2), setpoint="19.0")
+        hl.note_sent(room, 8.0, when=house_now() - timedelta(minutes=10))
+        _through_indigo(room, house_now() - timedelta(minutes=2), setpoint="19.0")
         p._apply_summer_off()
         self.assertNotIn(hl.DEV_BEDROOM_3_ID, [c[1] for c in self.ramses.calls])
         # What was sent is saved, because the heating cycle that normally does it is off.

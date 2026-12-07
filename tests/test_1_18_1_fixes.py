@@ -69,6 +69,7 @@ if "schedules" not in sys.modules:
 
 import heating_logic as hl        # noqa: E402
 import plugin as plugin_mod       # noqa: E402
+from house_clock import house_ago   # noqa: E402
 
 _PLUGIN = plugin_mod.__name__
 BST = timezone(timedelta(hours=1))
@@ -99,8 +100,7 @@ class TestReadingAgeAcrossTheClockChange(unittest.TestCase):
 
     def test_a_blank_epoch_falls_back_to_the_text(self):
         dev = _dev(temperatureSeenEpoch=0,
-                   temperatureSeen=(datetime.now() - timedelta(minutes=7)).strftime(
-                       "%Y-%m-%d %H:%M:%S"))
+                   temperatureSeen=house_ago(7))
         self.assertAlmostEqual(hl.zone_reading_age_minutes(dev), 7, delta=0.2)
 
     def test_the_text_fallback_is_not_minus_five_in_the_repeated_hour(self):

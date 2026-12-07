@@ -13,7 +13,8 @@
 import unittest
 
 import test_fixes_1_12 as t12
-from test_fixes_1_12 import FakeDevice, _ago, _indigo, hl
+from house_clock import house_ago
+from test_fixes_1_12 import FakeDevice, _indigo, hl
 
 
 class TestTheHeatingCheckCatchesUp(unittest.TestCase):
@@ -29,7 +30,7 @@ class TestTheHeatingCheckCatchesUp(unittest.TestCase):
     def _cycle(self, morning=True):
         _indigo.devices[hl.DEV_EN_SUITE_ID] = FakeDevice({
             "temperatureInput1": "17.0", "setpointHeat": "15.0",
-            "zoneMode": "temporary override", "lastSeen": _ago(1)})
+            "zoneMode": "temporary override", "lastSeen": house_ago(1)})
         _indigo.devices[hl.DEV_EN_SUITE_WINDOW_ID] = FakeDevice({"contact": True})
         hl.process_room_temperature(
             room_name="En Suite", room_schedule=[18] * 24,
