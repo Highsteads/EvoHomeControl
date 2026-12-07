@@ -192,6 +192,16 @@ class TestAway(_Rooms):
         self._room(is_away=True, is_both_out=True, current_outdoor_temp=1.0)
         self.assertEqual(self.written, [hl.AWAY_TEMP + 2.0])
 
+    def test_away_rises_to_sixteen_just_below_three_degrees_outside(self):
+        """Heating review A8 (A7 audit, M9): the Set Away Mode choice promises 16 below 3
+        degrees outside, and test_xml_labels_plain.py holds the label to those words."""
+        self._room(is_away=True, current_outdoor_temp=2.9)
+        self.assertEqual(self.written, [hl.AWAY_TEMP + 2.0])
+
+    def test_away_stays_at_fourteen_at_three_degrees_outside(self):
+        self._room(is_away=True, current_outdoor_temp=3.0)
+        self.assertEqual(self.written, [hl.AWAY_TEMP])
+
     def test_both_out_leaves_an_open_window_alone(self):
         msg = self._room(window_open=True, is_both_out=True)
         self.assertEqual(self.written, [hl.RADIATORS_OFF_TEMP])

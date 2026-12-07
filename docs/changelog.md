@@ -9,7 +9,7 @@ The newest version is at the top.
 
 ## 1.35.8 - 7 December 2026
 
-Heating deep review batch A7, from what the A3 fix agent saw. The Away choice in Set Away Mode now says what Away does, 14 degrees, or 16 when it is below 3 degrees outside, where it used to say 14 degrees in every room. The labels in the plugin's dialogs are plain text now, with no long dashes or degree signs, and a test keeps them that way.
+Heating deep review, batch A7: the wording of the Away choice and the dialog labels. The Away choice in Set Away Mode now says what Away does, 14 degrees, or 16 when it is below 3 degrees outside, where it used to say 14 degrees in every room. The labels in the plugin's dialogs are plain text now, with no long dashes or degree signs, and a test keeps them that way.
 
 ## 1.35.7 - 7 December 2026
 
