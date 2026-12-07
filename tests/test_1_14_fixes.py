@@ -185,8 +185,11 @@ class TestAway(_Rooms):
         self.assertEqual(self.written, [hl.AWAY_TEMP])
 
     def test_both_out_does_not_take_four_off_away(self):
-        self._room(is_away=True, is_both_out=True)
+        # Message 8 as well (A10, A9 audit N1): both-out alone takes the plan's 18 down to
+        # 14, the same figure as Away, so the setpoint by itself cannot show Away won.
+        msg = self._room(is_away=True, is_both_out=True)
         self.assertEqual(self.written, [hl.AWAY_TEMP])
+        self.assertEqual(msg, 8)
 
     def test_frost_protection_keeps_its_sixteen(self):
         self._room(is_away=True, is_both_out=True, current_outdoor_temp=1.0)
