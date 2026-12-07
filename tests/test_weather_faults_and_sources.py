@@ -476,6 +476,54 @@ def test_a_clock_gone_backwards_warns_rather_than_stays_quiet(rec, monkeypatch):
     assert len(_said(rec, ONTO, WARNING)) == 2
 
 
+def test_a_clock_gone_back_inside_a_quiet_spell_warns_at_once(rec, monkeypatch):
+    """A6, from the A5 audit's T1 (mutation M13): a quiet spell whose clock has gone
+    back past its start cannot tell how long it has lasted, so it gets its WARNING at
+    once rather than staying quiet."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    _flap(w, clock, start, 0, fresh, stale)    # warned, and back
+    clock.now = start + 5 * 60                 # onto the fallback again, quietly
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    assert _said(rec, HALF) == []
+    clock.now = start + 2 * 60                 # the clock goes back past the spell's start
+    assert w.get_outdoor_temp() == 6.0
+    assert len(_said(rec, HALF, WARNING)) == 1
+    assert w.get_outdoor_temp() == 6.0         # warned now, so not said twice
+    assert len(_said(rec, HALF, WARNING)) == 1
+
+
+def test_the_half_hour_warning_holds_off_the_next_spells_warning(rec, monkeypatch):
+    """A6, from the A5 audit's T2 (mutation M15): the half-hour WARNING counts as the
+    last WARNING, so a new spell that starts a few minutes after it is quiet."""
+    clock = _Clock()
+    monkeypatch.setattr(wx, "time", clock)
+    w = _weather()
+    w.current = {"temp": 9.0}
+    fresh = datetime.datetime.now()
+    stale = fresh - datetime.timedelta(hours=4)
+    start = clock.now
+    _flap(w, clock, start, 0, fresh, stale)    # warned, and back
+    clock.now = start + 5 * 60                 # onto the fallback again, quietly
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    clock.now = start + 35 * 60                # half an hour into the spell: warned
+    assert w.get_outdoor_temp() == 6.0
+    assert len(_said(rec, HALF, WARNING)) == 1
+    _flap(w, clock, start, 36, fresh, stale)   # back at 36 minutes
+    clock.now = start + 40 * 60                # a new spell, 5 minutes after that WARNING
+    w.last_update = stale
+    assert w.get_outdoor_temp() == 6.0
+    onto = [m for m in _said(rec, ONTO, WARNING) if HALF not in m]
+    assert len(onto) == 1, "the new spell starts quietly"
+
+
 def test_a_stale_ecowitt_with_recent_owm_is_not_the_fallback(rec):
     rec.devices[DEV_ID] = _Device({"temperature": 2.0, "temperatureUnit": "degC",
                                    "lastUpdate": (datetime.datetime.now()
