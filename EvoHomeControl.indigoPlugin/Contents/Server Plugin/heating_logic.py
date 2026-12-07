@@ -8,6 +8,7 @@
 # Version:     1.13
 
 import logging
+import re
 import time
 from datetime import datetime as dt
 from zoneinfo import ZoneInfo
@@ -184,16 +185,28 @@ ZONE_STALE_MINUTES          = 45
 # OVERHEAT PREVENTION CONSTANTS
 # ---------------------------------------------------------------------------
 OVERHEAT_TRIGGER_THRESHOLD  =  0.25
-OVERHEAT_RECOVERY_THRESHOLD =  0.15
 OVERHEAT_RATE_THRESHOLD     =  0.15  # degC per 15 min (normalised)
-OVERHEAT_USE_RADIATOR_OFF   =  False
 OVERHEAT_BACKOFF            =  6.0
 OVERHEAT_MIN_SETPOINT       = 12.0
-OVERHEAT_MIN_OFF_MINUTES    = 45     # min time valve must be off before reopen — scaled by run_interval_mins
+OVERHEAT_MIN_OFF_MINUTES    = 45     # min time valve must be off before reopen, by the clock
 OVERHEAT_REOPEN_FLOOR       =  0.3
 OVERHEAT_SANITY_FLOOR       =  1.0   # this far below target a closed valve reopens at once (1.25.0)
 OVERHEAT_PREDICTIVE_MARGIN  =  0.1
 OVERHEAT_COAST_MARGIN       =  0.5
+# Still above target with its radiator turned down this long: the warmth is the sun or the
+# rest of the house (message 23), not the radiator.
+OVERHEAT_PASSIVE_MINUTES    = 15
+
+# Every overheat wait is measured by the clock from the moment it began (review
+# 07-12-2026, findings 5, 129 and 42): the gentle rule's 30 minutes, the 45-minute
+# valve-off, the passive-warmth test and the rate of rise. They used to be counted in
+# heating checks, and every extra check a window, a door, a boost or a settings save asks
+# for counted as five minutes, so a busy door could halve them. A reading is judged at
+# the moment its heating cycle was due (process_room_temperature's cycle_epoch), so two
+# five-minute cycles are never less than five minutes apart. The rate of rise keeps only
+# readings at least RATE_SPACING of a heating interval apart: a reading taken a minute
+# after the last says nothing about how fast the room is warming.
+RATE_SPACING                =  0.75
 
 # Per-room coast margins
 ROOM_COAST_MARGINS = {
@@ -250,7 +263,8 @@ GENTLE_RELEASE         = 0.5
 # 1=window open  2=both windows  3=door open  4=door+window  5=slide door closed
 # 17=overheat (radiator contributing)  19=window/door closed  20=window open (reduced)
 # 21=door open (reduced)  22=En Suite morning schedule
-# 23=above target (passive warmth — solar/internal gain, valve has been off 3+ cycles)
+# 23=above target (passive warmth — solar/internal gain, still above target with the
+#    radiator turned down for OVERHEAT_PASSIVE_MINUTES)
 # 25=En Suite drying run (radiator held warm to dry the room out)
 ALERT_LOG_MESSAGES = {1, 2, 3, 4, 5, 17, 19, 20, 21, 22, 23, 25}
 
@@ -318,30 +332,23 @@ EN_SUITE_DRYING_END_HOUR   = 10
 # the old behaviour; the plugin sets the length from its settings at startup.
 RAMSES_PLUGIN_ID       = "uk.co.clives.ramses.esp"
 OVERRIDE_RENEW_MINUTES = 60
-# After a timed send fails, settings are sent permanent for this long, then a timed one
-# is tried again (1.25.1). Until 1.25.1 one failure - RAMSES ESP restarting, say - kept
-# EVERY room on permanent settings until the settings were saved or the plugin restarted,
-# so a stopped Indigo would no longer hand the house back to the Evohome timetable.
-# One retry costs one extra command per OVERRIDE_RETRY_SECS while RAMSES ESP stays broken.
-OVERRIDE_RETRY_SECS    = 900
-# "broken_until": seconds since the epoch until which timed sends are not tried; 0 = not broken.
-_OVERRIDE = {"minutes": 0, "broken": False, "broken_until": 0.0}
-# {reason: True} for the fallback warnings already given in the CURRENT outage. Cleared when
-# a timed send gets through and when the settings are saved, so the next outage is reported.
+_OVERRIDE = {"minutes": 0}
+# {needs text: True} for the warnings already given that settings go out permanent because
+# the installed RAMSES ESP is too old for timed ones. Cleared when a timed setting is
+# accepted and when the settings are saved, so a later fallback is reported again.
 _OVERRIDE_WARNED = {}
+# {version text: True} for RAMSES ESP version texts that could not be read, said once each.
+_VERSION_WARNED = {}
 
 
 def set_override_minutes(minutes):
-    """Set how long each setpoint holds; 0 means permanent. Also clears a fallback
-    left by an earlier failed send, so a fixed RAMSES ESP is tried again, and forgets
-    the warnings already given, so a failure after this is reported again (1.25.1)."""
+    """Set how long each setpoint holds; 0 means permanent. Also forgets the fallback
+    warnings already given, so a fallback after this is reported again (1.25.1)."""
     try:
         minutes = int(minutes)
     except (ValueError, TypeError):
         minutes = 0
-    _OVERRIDE["minutes"]      = max(0, minutes)
-    _OVERRIDE["broken"]       = False
-    _OVERRIDE["broken_until"] = 0.0
+    _OVERRIDE["minutes"] = max(0, minutes)
     _OVERRIDE_WARNED.clear()
 
 
@@ -352,59 +359,122 @@ def override_renew_minutes():
     return min(OVERRIDE_RENEW_MINUTES, _OVERRIDE["minutes"] / 2.0)
 
 
-def _timed_overrides_on(permanent=False):
-    """True when a setting should be sent timed. A fallback left by a failed send lasts
-    OVERRIDE_RETRY_SECS, then timed sends are tried again (1.25.1)."""
-    if _OVERRIDE["broken"] and time.time() >= _OVERRIDE["broken_until"]:
-        _OVERRIDE["broken"] = False
-    return (not permanent) and _OVERRIDE["minutes"] > 0 and not _OVERRIDE["broken"]
-
-
-# The RAMSES ESP version each kind of setting needs, for the fallback warning (1.25.8).
-# The warning named 1.12.0 for both, but a setting with an end time needs 1.15.0.
+# The RAMSES ESP versions that added the timed action and its end time ("until"), and
+# what the fallback warning says each kind needs (1.25.8).
+RAMSES_TIMED_VERSION = (1, 12, 0)
+RAMSES_UNTIL_VERSION = (1, 15, 0)
 TIMED_NEEDS = "timed settings need RAMSES ESP 1.12.0 or later"
 UNTIL_NEEDS = "settings with an end time need RAMSES ESP 1.15.0 or later"
 
 
-def _timed_send_failed(reason, needs=TIMED_NEEDS):
-    """Send permanent settings for OVERRIDE_RETRY_SECS, and say so once per outage.
-    `needs` names the RAMSES ESP version this kind of setting needs."""
-    _OVERRIDE["broken"]       = True
-    _OVERRIDE["broken_until"] = time.time() + OVERRIDE_RETRY_SECS
-    if not _OVERRIDE_WARNED.get(reason):
-        _OVERRIDE_WARNED[reason] = True
-        _log(f"Could not send a timed setpoint - {reason}. Sending permanent ones "
-             f"instead and trying a timed one again every {OVERRIDE_RETRY_SECS // 60} "
-             f"minutes; {needs}.", level="WARNING")
+def _ramses_version():
+    """The installed RAMSES ESP version as (major, minor, patch), or None when it cannot
+    be read. Only the leading digits of each part count, so "1.20.0-beta" is (1, 20, 0)
+    and "1.20" is (1, 20, 0). A version text that cannot be read is said once: any error
+    here used to make every hold permanent with no word (review 07-12-2026, finding 148)."""
+    try:
+        text = str(getattr(indigo.server.getPlugin(RAMSES_PLUGIN_ID), "pluginVersion", "") or "")
+    except Exception:
+        return None
+    text  = text.strip()
+    parts = []
+    for piece in text.split(".")[:3]:
+        digits = re.match(r"\s*(\d+)", piece)
+        if digits is None:
+            parts = []
+            break
+        parts.append(int(digits.group(1)))
+    if parts:
+        return tuple((parts + [0, 0])[:3])
+    if text and not _VERSION_WARNED.get(text):
+        _VERSION_WARNED[text] = True
+        shown = text[:30].encode("ascii", "replace").decode("ascii")
+        _log(f"Could not read the RAMSES ESP version ('{shown}'), so settings are sent "
+             f"timed, as for a version new enough. Timed settings need RAMSES ESP 1.12.0 "
+             f"or later, and settings with an end time 1.15.0 or later.", level="WARNING")
+    return None
+
+
+def _ramses_older_than(needed):
+    """True only when the installed RAMSES ESP is known to be older than `needed`. An
+    unknown version is not old: a timed setting is preferred when unsure."""
+    version = _ramses_version()
+    return version is not None and version < needed
+
+
+def _timed_overrides_on(permanent=False):
+    """True when a setting should be sent timed: a hold length is set, the caller does
+    not want a permanent one, and RAMSES ESP is not known to be too old for the timed
+    action. Until 07-12-2026 an exception from that action also made every setting
+    permanent for 15 minutes; it is now a refusal for that cycle (review finding 108)."""
+    return ((not permanent) and _OVERRIDE["minutes"] > 0
+            and not _ramses_older_than(RAMSES_TIMED_VERSION))
+
+
+def _old_ramses_warning(needs):
+    """Say once per outage that settings go out permanent because RAMSES ESP is too old."""
+    if _OVERRIDE_WARNED.get(needs):
+        return
+    _OVERRIDE_WARNED[needs] = True
+    version = _ramses_version()
+    shown = ".".join(str(n) for n in version) if version else "installed"
+    _log(f"RAMSES ESP {shown} is too old for this kind of setting, so it is sent permanent "
+         f"instead. {needs[0].upper()}{needs[1:]}. A permanent setting does not lapse to "
+         f"the Evohome timetable if Indigo stops.", level="WARNING")
 
 
 def _timed_send_worked():
-    """A timed send got through: if a fallback was reported, say it has ended."""
+    """A timed setting was accepted: if a fallback to permanent ones was reported, say it
+    has ended. Called only once RAMSES ESP's reply has been read and accepted (review
+    07-12-2026, finding 145: it used to be said before a refusal was read)."""
     if _OVERRIDE_WARNED:
         _OVERRIDE_WARNED.clear()
         _log("Timed setpoints are reaching RAMSES ESP again.")
 
 
-# RAMSES ESP versions that accept an explicit end time ("until") on its timed action.
-RAMSES_UNTIL_VERSION = (1, 15, 0)
-
-
 def _ramses_takes_until():
-    """True when the installed RAMSES ESP accepts an end time. An older one would ignore
-    it and send its two-hour default, which the next cycle would see as wrong and send
-    again - every five minutes, for every room."""
+    """True unless the installed RAMSES ESP is known to be older than the end time
+    (1.15.0). An older one would ignore it and send its two-hour default, which the next
+    cycle would see as wrong and send again - every five minutes, for every room. An
+    unreadable version prefers the timed setting (review 07-12-2026, finding 148)."""
+    return not _ramses_older_than(RAMSES_UNTIL_VERSION)
+
+
+def _override_end_epoch(dev, now_epoch=None):
+    """Seconds since the epoch at which the zone's timed override ends, or None when
+    zoneOverrideUntil cannot be read.
+
+    RAMSES ESP counts the end in real seconds from the send and writes it as house
+    wall-clock text, so on the night the clocks go back a text in the repeated hour
+    means two moments an hour apart (review 07-12-2026, findings 111 and 118: read
+    against the Mac's naive clock, every timed room was resent every cycle for about
+    two hours). The one nearest this plugin's last send to the zone plus the hold
+    length is taken; with no send on record, the earlier one, so the override is
+    renewed early rather than left to lapse."""
     try:
-        ramses = indigo.server.getPlugin(RAMSES_PLUGIN_ID)
-        version = tuple(int(p) for p in str(ramses.pluginVersion).split(".")[:3])
-        return version >= RAMSES_UNTIL_VERSION
-    except Exception:
-        return False
+        end = dt.strptime(str(dev.states.get("zoneOverrideUntil", ""))[:16], "%Y-%m-%d %H:%M")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    candidates = sorted({end.replace(tzinfo=HOUSE_TZ, fold=f).timestamp() for f in (0, 1)})
+    if len(candidates) == 1:
+        return candidates[0]
+    try:
+        sent = _SENT.get(int(dev.id))
+    except (TypeError, ValueError, AttributeError):
+        sent = None
+    if sent is not None and len(sent) > 2 and sent[2]:
+        expected = float(sent[2]) + _OVERRIDE["minutes"] * 60
+        return min(candidates, key=lambda c: abs(c - expected))
+    return candidates[0]
 
 
 def needs_override_refresh(dev, permanent=False, now=None, until=None):
     """True when the zone is not in the kind of override wanted, or a timed one ends
     within override_renew_minutes(). An end time that cannot be read counts as ending.
-    With `until` ("YYYY-MM-DD HH:MM") the zone should hold exactly that end time."""
+    With `until` ("YYYY-MM-DD HH:MM") the zone should hold exactly that end time.
+
+    Time left is counted in real seconds (see _override_end_epoch). `now` (for tests)
+    is a datetime: aware as it stands, naive as house time."""
     mode = dev.states.get("zoneMode", "")
     if until is not None and _timed_overrides_on() and _ramses_takes_until():
         return not (mode == "temporary override"
@@ -415,69 +485,78 @@ def needs_override_refresh(dev, permanent=False, now=None, until=None):
         return mode != "permanent override"
     if mode != "temporary override":
         return True
-    try:
-        end = dt.strptime(str(dev.states.get("zoneOverrideUntil", ""))[:16], "%Y-%m-%d %H:%M")
-    except (ValueError, TypeError):
+    now_epoch = _now_epoch(now)
+    end_epoch = _override_end_epoch(dev, now_epoch)
+    if end_epoch is None:
         return True
-    return (end - (now or dt.now())).total_seconds() < override_renew_minutes() * 60
+    return end_epoch - now_epoch < override_renew_minutes() * 60
+
+
+# {device id: {"mode", "until", "minutes", "epoch"}}: the kind of the last setting each zone
+# was sent, so a recovery after a refusal can check the controller shows that override
+# itself, not just its temperature (review 07-12-2026, finding 113).
+_LAST_KIND = {}
 
 
 def send_setpoint(dev, value, permanent=False, until=None):
     """Send a setpoint: timed through RAMSES ESP's Set Temperature for a While action,
-    or permanent through Indigo's own thermostat command. If the timed kind cannot be
-    sent, fall back to permanent, say so once, and stay permanent until the settings
-    are saved again - otherwise every cycle would resend every room.
+    or permanent through Indigo's own thermostat command.
 
     With `until` ("YYYY-MM-DD HH:MM") the setting ends at that time instead (1.16.0:
     the summer hold ends on the day heating is due back, so a stopped Indigo cannot
     keep the house cold into the winter). Needs RAMSES ESP 1.15.0; permanent before.
 
-    Returns True when the command was handed on, False when RAMSES ESP said it could not
-    send it (1.25.0, review finding 3). Only a command handed on is recorded as sent;
-    last_refusal() gives the reason for a False."""
+    Returns True when the command was handed on, False when it was not (1.25.0, review
+    finding 3). Only a command handed on is recorded as sent; last_refusal() gives the
+    reason for a False, and the caller tries again next cycle.
+
+    A RAMSES ESP known to be older than the timed action (or its end time) gets a
+    permanent setting, said once. Anything else that stops a timed setting - a refusal
+    in its reply, or an exception from the action - is a refusal for this cycle, not a
+    reason to send permanent settings (review 07-12-2026, findings 108 and 148)."""
     # Every radiator is a RAMSES ESP device, so Indigo's own thermostat command reaches it
     # only through that plugin too. With RAMSES ESP not running, nothing can be sent at all:
     # report a refusal rather than "sending" a permanent setting that goes nowhere and
     # recording it as sent (1.25.2, review finding 3). The caller says so and tries again.
     if not _ramses_running():
-        try:
-            _REFUSED[int(dev.id)] = "the RAMSES ESP plugin is not running"
-        except (TypeError, ValueError, AttributeError):
-            pass
+        _refuse(dev, "the RAMSES ESP plugin is not running")
         return False
-    if until is not None:
-        if _timed_overrides_on() and _ramses_takes_until():
-            try:
-                reply = indigo.server.getPlugin(RAMSES_PLUGIN_ID).executeAction(
-                    "setTemporarySetpoint", deviceId=dev.id,
-                    props={"setpoint": f"{float(value):.2f}", "until": until})
-                _timed_send_worked()
-                return _accepted(dev, value, reply)
-            except Exception as e:
-                # The same fallback as a failed timed send (1.25.3, review finding 4): warned
-                # once per outage and retried after OVERRIDE_RETRY_SECS. It used to warn for
-                # every room on every call - 12 lines each cycle of the summer hold - and try
-                # RAMSES ESP again each time. While the fallback lasts, _timed_overrides_on()
-                # is False, so the hold goes out permanent and needs_override_refresh() asks
-                # for a permanent one, so it is not resent every cycle either.
-                _timed_send_failed(f"RAMSES ESP refused a setting with an end time ({e})",
-                                   needs=UNTIL_NEEDS)
+    if until is not None and _OVERRIDE["minutes"] > 0:
+        needed, needs = RAMSES_UNTIL_VERSION, UNTIL_NEEDS
+        props = {"setpoint": f"{float(value):.2f}", "until": until}
+    elif until is None and not permanent and _OVERRIDE["minutes"] > 0:
+        needed, needs = RAMSES_TIMED_VERSION, TIMED_NEEDS
+        props = {"setpoint": f"{float(value):.2f}", "minutes": str(_OVERRIDE["minutes"])}
+    else:
         return _send_permanent(dev, value)
-    if _timed_overrides_on(permanent):
-        try:
-            ramses = indigo.server.getPlugin(RAMSES_PLUGIN_ID)
-            if ramses is not None and ramses.isEnabled():
-                reply = ramses.executeAction("setTemporarySetpoint", deviceId=dev.id, props={
-                    "setpoint": f"{float(value):.2f}",
-                    "minutes":  str(_OVERRIDE["minutes"]),
-                })
-                _timed_send_worked()
-                return _accepted(dev, value, reply)
-            reason = "the RAMSES ESP plugin is not enabled"   # stopped since the check above
-        except Exception as e:
-            reason = f"RAMSES ESP refused it ({e})"
-        _timed_send_failed(reason)
-    return _send_permanent(dev, value)
+    if _ramses_older_than(needed):
+        _old_ramses_warning(needs)
+        return _send_permanent(dev, value)
+    try:
+        reply = indigo.server.getPlugin(RAMSES_PLUGIN_ID).executeAction(
+            "setTemporarySetpoint", deviceId=dev.id, props=props)
+    except Exception as e:
+        # A refusal for this cycle, with the real exception: logged once per distinct
+        # fault by the caller (_report_refusal), and tried again next cycle.
+        _refuse(dev, f"RAMSES ESP raised {type(e).__name__} on a timed setting ({e})")
+        return False
+    if not _accepted(dev, value, reply):
+        return False
+    try:
+        _LAST_KIND[int(dev.id)] = {"mode": "temporary override", "until": until,
+                                   "minutes": _OVERRIDE["minutes"], "epoch": _SENT[int(dev.id)][2]}
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+        pass
+    _timed_send_worked()
+    return True
+
+
+def _refuse(dev, reason):
+    """Record why a command for this zone was not sent."""
+    try:
+        _REFUSED[int(dev.id)] = reason
+    except (TypeError, ValueError, AttributeError):
+        pass
 
 
 def _send_permanent(dev, value):
@@ -488,19 +567,29 @@ def _send_permanent(dev, value):
     except (TypeError, ValueError, AttributeError):
         pass
     note_sent(dev, value, mode="permanent override")
+    try:
+        _LAST_KIND[int(dev.id)] = {"mode": "permanent override", "until": None, "minutes": 0,
+                                   "epoch": _SENT[int(dev.id)][2]}
+    except (TypeError, ValueError, AttributeError, KeyError, IndexError):
+        pass
     return True
 
 
 def _ramses_running():
-    """False only when Indigo says the RAMSES ESP plugin is missing or not enabled. When
-    that cannot be asked (an error from getPlugin itself), carry on and send as before:
-    a failed check must not stop the heating."""
+    """False when Indigo says the RAMSES ESP plugin is missing, not enabled, or enabled but
+    not running - crashed, or still starting (review 07-12-2026, finding 114: a timed send
+    then failed and a permanent one was recorded as sent when nothing reached the radio).
+    When that cannot be asked (an error from getPlugin itself), carry on and send as
+    before: a failed check must not stop the heating."""
     try:
         ramses = indigo.server.getPlugin(RAMSES_PLUGIN_ID)
     except Exception:
         return True
     try:
-        return ramses is not None and bool(ramses.isEnabled())
+        if ramses is None or not ramses.isEnabled():
+            return False
+        is_running = getattr(ramses, "isRunning", None)
+        return bool(is_running()) if callable(is_running) else True
     except Exception:
         return True
 
@@ -590,9 +679,12 @@ def set_hand_hold_minutes(value):
 
 # {"reason": text} while radiator commands are being refused, so it is said once (1.25.0).
 # After a refusal, a command RAMSES ESP accepts is only on its way: "await" holds
-# {device id: (temperature, when)} until the controller is seen to have taken one of them,
-# and only then is the outage called over (1.27.1). On 24-Nov-2026 "reaching Evohome again"
-# was logged twice while the controller could not be heard at all.
+# {device id: (temperature, epoch sent, kind)} until the controller is seen to have taken
+# one of them, and only then is the outage called over (1.27.1). On 24-Nov-2026 "reaching
+# Evohome again" was logged twice while the controller could not be heard at all. "Taken"
+# means the zone shows the override itself - its mode and end time as well as its
+# temperature (review 07-12-2026, finding 113): a renewal at an unchanged temperature
+# already matched, and any report moved lastSeen.
 _REFUSAL_ANNOUNCED = {}
 RECOVERY_WAIT_SECS = 600      # an accepted command not taken up in this long is forgotten
 
@@ -607,19 +699,50 @@ def _parse_seen(text):
 
 def _note_accepted_after_refusal(dev, value, now=None):
     """A command was accepted while an outage is still announced: wait for the controller
-    to take it before saying the outage is over."""
+    to take it before saying the outage is over. The send's own moment and kind come
+    from the send record; `now` (a datetime, naive as house time) only when there is none."""
     if "reason" not in _REFUSAL_ANNOUNCED:
         return
     try:
-        _REFUSAL_ANNOUNCED.setdefault("await", {})[int(dev.id)] = (float(value), now or dt.now())
-    except (TypeError, ValueError, AttributeError):
+        dev_id = int(dev.id)
+        kind   = _LAST_KIND.get(dev_id)
+        epoch  = kind["epoch"] if kind and kind.get("epoch") else _now_epoch(now)
+        _REFUSAL_ANNOUNCED.setdefault("await", {})[dev_id] = (float(value), float(epoch), kind)
+    except (TypeError, ValueError, AttributeError, KeyError):
         pass
+
+
+def _override_matches(dev, kind, sent_epoch):
+    """True when the zone shows the override that was sent: its mode, and for a timed one
+    its end time - the very text for a setting with an end time, or within a few minutes
+    of the send plus its length (RAMSES ESP rounds to the next whole minute and counts in
+    real seconds, so both meanings of a repeated October hour are tried). With nothing on
+    record about the send, the temperature alone has to do, as before."""
+    if not kind:
+        return True
+    if dev.states.get("zoneMode") != kind.get("mode"):
+        return False
+    if kind.get("mode") != "temporary override":
+        return True
+    text = str(dev.states.get("zoneOverrideUntil", "") or "")[:16]
+    if kind.get("until"):
+        return text == kind["until"]
+    try:
+        end = dt.strptime(text, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return False
+    expected = float(sent_epoch) + float(kind.get("minutes") or 0) * 60
+    return any(expected - 120 <= end.replace(tzinfo=HOUSE_TZ, fold=f).timestamp() <= expected + 180
+               for f in (0, 1))
 
 
 def _recovery_confirmed(dev, now=None):
     """True once the controller has taken a command accepted after a refusal: the zone
-    shows the temperature we sent, and the controller has reported on the zone since.
-    An absent or unreadable state is never a match."""
+    shows the override we sent (temperature, mode and end time), and the controller has
+    reported on the zone since. Times are compared in real seconds: lastSeen is house
+    wall-clock text, read through Europe/London with both meanings of a repeated hour
+    tried (review 07-12-2026, finding 111). An absent or unreadable state is never a
+    match. `now` (for tests) is a datetime: aware as it stands, naive as house time."""
     waiting = _REFUSAL_ANNOUNCED.get("await") or {}
     try:
         entry = waiting.get(int(dev.id))
@@ -627,9 +750,9 @@ def _recovery_confirmed(dev, now=None):
         return False
     if entry is None:
         return False
-    value, when = entry
-    now = now or dt.now()
-    if (now - when).total_seconds() > RECOVERY_WAIT_SECS:
+    value, sent_epoch, kind = entry
+    now_epoch = _now_epoch(now)
+    if now_epoch - sent_epoch > RECOVERY_WAIT_SECS:
         waiting.pop(int(dev.id), None)      # never taken up; a later send starts again
         return False
     try:
@@ -637,9 +760,12 @@ def _recovery_confirmed(dev, now=None):
     except (TypeError, ValueError, AttributeError):
         return False
     seen = _parse_seen(dev.states.get("lastSeen"))
-    if seen is None:
+    if seen is None or abs(shown - value) > TEMP_CHANGE_TOLERANCE:
         return False
-    return abs(shown - value) <= TEMP_CHANGE_TOLERANCE and seen >= when.replace(microsecond=0)
+    seen_epoch = now_epoch - _local_text_age_minutes(seen, now_epoch) * 60.0
+    if seen_epoch < int(sent_epoch):
+        return False
+    return _override_matches(dev, kind, sent_epoch)
 
 # {device id: (temperature, when, epoch)} - the last setpoint this plugin sent each zone,
 # with the moment as seconds since the epoch too (1.25.0). Saved with the setpoint cache,
@@ -664,7 +790,10 @@ def note_sent(dev, value, when=None, epoch=None, mode=None):
     try:
         if when is None:
             # Now: the real clock, never the local time, which repeats an hour in October.
-            when, epoch = dt.now(), (time.time() if epoch is None else epoch)
+            # `when` is house wall-clock time, as the zone states are, whatever zone the
+            # Mac is set to (review 07-12-2026, finding 111).
+            epoch = time.time() if epoch is None else epoch
+            when  = dt.fromtimestamp(epoch, HOUSE_TZ).replace(tzinfo=None)
         elif epoch is None:
             epoch = _now_epoch(when)
         dev_id = int(dev.id)
@@ -1622,56 +1751,139 @@ def floor_heat_off(reason="", log_buffer=None, now=None):
 # OVERHEAT DETECTION
 # ---------------------------------------------------------------------------
 
-def _release_overheat_hold(overheat_monitor, room_name, current_temp):
+def _is_epoch(value):
+    """True for an int or float that is not a bool: a moment that was recorded."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _held_secs(room_data, now):
+    """How long the radiator has been turned down in this hold, by the clock; 0 when it
+    is not held. A start in the future (the clock was put back) counts as just now."""
+    since = room_data.get("off_since")
+    if not _is_epoch(since):
+        return 0.0
+    return max(0.0, now - since)
+
+
+def _hold_starts(room_data, now):
+    """The radiator is turned down from this reading on, unless a hold is already timed."""
+    since = room_data.get("off_since")
+    if not _is_epoch(since) or since > now:
+        room_data["off_since"] = now
+
+
+def _cut_setting(target_temp, backoff=OVERHEAT_BACKOFF):
+    """The setting an overheat hold turns the radiator down to, or None when that would
+    not be below the target (review 07-12-2026, finding 43). Every cut was max(12, target
+    less the backoff), so a target under 12 - a plan of 12 less the warm-weather offset -
+    was 'cut' up to 12 and held there, with Away and the mild-weather cut-off skipped,
+    until the plan rose."""
+    lowered = max(OVERHEAT_MIN_SETPOINT, target_temp - backoff)
+    return lowered if lowered < target_temp else None
+
+
+def _note_reading(room_data, current_temp, now, run_interval_mins):
+    """Keep the readings the rate of rise is worked out from: [time, temperature] pairs at
+    least RATE_SPACING of a heating interval apart, the last three. A reading closer than
+    that to the one before (an extra cycle a door asked for) is not kept. A list saved by
+    an earlier version holds bare temperatures with no times, and is dropped."""
+    kept = [pair for pair in (room_data.get("temp_history") or [])
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+            and _is_epoch(pair[0]) and _is_epoch(pair[1])]
+    try:
+        spacing = RATE_SPACING * max(1.0, float(run_interval_mins)) * 60
+    except (TypeError, ValueError):
+        spacing = RATE_SPACING * 5 * 60
+    if kept and now < kept[-1][0]:
+        kept = []                    # the clock was put back: measure again from here
+    if not kept or now - kept[-1][0] >= spacing:
+        kept.append([now, current_temp])
+    room_data["temp_history"] = kept[-3:]
+    return room_data["temp_history"]
+
+
+def _rise_rate(kept):
+    """Degrees per 15 minutes between the first and last kept readings; 0 with fewer
+    than two."""
+    if len(kept) < 2:
+        return 0.0
+    secs = kept[-1][0] - kept[0][0]
+    if secs <= 0:
+        return 0.0
+    return (kept[-1][1] - kept[0][1]) / secs * 900.0
+
+
+def _passive_warmth(overheat_monitor, room_name, now):
+    """True when the room's radiator has been turned down for OVERHEAT_PASSIVE_MINUTES,
+    by the clock. Before 07-12-2026 it was the third check of the hold, and three checks a
+    door asked for in two minutes were enough."""
+    try:
+        room_data = overheat_monitor.history.get(room_name) or {}
+    except Exception:
+        return False
+    return _held_secs(room_data, now) >= OVERHEAT_PASSIVE_MINUTES * 60
+
+
+def _release_overheat_hold(overheat_monitor, room_name, current_temp, now=None):
     """Forget a coast or overheat hold left by the earlier target, so a timed boost
     starts clean and nothing stale is carried past it. Never raises.
 
     current_temp None means the zone has no reading to trust (review 07-12-2026, finding
     9): the gentle rule's hold goes too, and no reading is kept, so the rule starts
-    afresh when the zone reports again rather than acting on a cut made before."""
+    afresh when the zone reports again rather than acting on a cut made before. The
+    gentle rule's wait starts again too (finding 41), so after a boost a trial room waits
+    its full 30 minutes."""
+    if now is None:
+        now = time.time()
     try:
         overheat_monitor.initialize_room(room_name)
         room_data = overheat_monitor.history[room_name]
         room_data["is_coasting"]        = False
-        room_data["off_since_cycle"]    = 0
+        room_data["off_since"]          = None
         room_data["consecutive_cycles"] = 0
-        room_data["temp_history"]       = [] if current_temp is None else [current_temp]
+        room_data["temp_history"]       = [] if current_temp is None else [[now, current_temp]]
         room_data["gentle_active"]      = False
-        room_data["gentle_over_cycles"] = 0
+        room_data["gentle_over_since"]  = None
     except Exception:
         pass
 
 
-def _gentle_overheat(current_temp, target_temp, room_data, run_interval_mins):
-    """The gentle rule (see GENTLE_OVERHEAT_ROOMS). Same return as check_overheating."""
+def _gentle_overheat(current_temp, target_temp, room_data, now):
+    """The gentle rule (see GENTLE_OVERHEAT_ROOMS). Same return as check_overheating.
+
+    The setting is lowered GENTLE_SUSTAIN_MINUTES after the first reading over the line,
+    by the clock (review 07-12-2026, findings 5, 129 and 42). Counted in heating checks,
+    the sixth check came 25 minutes after the first, and each extra check a door or a
+    boost asked for counted as five minutes."""
     amount = current_temp - target_temp
     # Nothing of the standard rule's state may linger and act if the room leaves the trial.
     room_data["is_coasting"]  = False
-    room_data["temp_history"] = [current_temp]
-    lowered = max(OVERHEAT_MIN_SETPOINT, target_temp - GENTLE_BACKOFF)
+    room_data["temp_history"] = [[now, current_temp]]
+    lowered = _cut_setting(target_temp, GENTLE_BACKOFF)
     if room_data.get("gentle_active"):
-        if amount <= GENTLE_RELEASE:
-            room_data["gentle_active"]      = False
-            room_data["gentle_over_cycles"] = 0
-            room_data["off_since_cycle"]    = 0
+        if amount <= GENTLE_RELEASE or lowered is None:
+            room_data["gentle_active"]     = False
+            room_data["gentle_over_since"] = None
+            room_data["off_since"]         = None
             return False, target_temp, 0.0
-        room_data["off_since_cycle"] = room_data.get("off_since_cycle", 0) + 1
+        _hold_starts(room_data, now)
         return True, lowered, amount
     if amount > GENTLE_TRIGGER:
-        cycles = room_data.get("gentle_over_cycles", 0) + 1
-        room_data["gentle_over_cycles"] = cycles
-        if cycles >= max(1, GENTLE_SUSTAIN_MINUTES // run_interval_mins):
-            room_data["gentle_active"]   = True
-            room_data["off_since_cycle"] = 1
+        since = room_data.get("gentle_over_since")
+        if not _is_epoch(since) or since > now:
+            room_data["gentle_over_since"] = since = now
+        if lowered is not None and now - since >= GENTLE_SUSTAIN_MINUTES * 60:
+            room_data["gentle_active"] = True
+            room_data["off_since"]     = now
             return True, lowered, amount
     else:
-        room_data["gentle_over_cycles"] = 0
-    room_data["off_since_cycle"] = 0
+        room_data["gentle_over_since"] = None
+    room_data["off_since"] = None
     return False, target_temp, 0.0
 
 
 def check_overheating(current_temp, target_temp, room_name,
-                      overheat_monitor, run_interval_mins=5, boost=False):
+                      overheat_monitor, run_interval_mins=5, now=None):
     """
     Three-tier overheat detection system.
 
@@ -1680,67 +1892,56 @@ def check_overheating(current_temp, target_temp, room_name,
     Tier 2 — Trigger:       close valve if already above threshold
     Tier 3 — Recovery:      reopen valve only after min time + floor temp met
 
+    `now` is the moment the reading is judged at, seconds since the epoch: the start of
+    its heating cycle, or the clock when None. Every wait is measured by it, never by
+    counting checks. It is never reached during a boost: boost_wins() decides first.
+
+    A hold never raises the setting (finding 43): when the cut would not be below the
+    target, there is nothing to hold and the room follows its other rules.
+
     Returns: (is_overheating: bool, adjusted_setpoint: float, overheat_amount: float)
     """
+    if now is None:
+        now = time.time()
+    overheat_amount = current_temp - target_temp
+    cut             = _cut_setting(target_temp)
+
     # Excluded rooms: simple stateless threshold check only (no timers/alerts)
     if room_name in OVERHEAT_EXCLUDED_ROOMS:
-        overheat_amount = current_temp - target_temp
-        if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD:
-            adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-            return True, adjusted, overheat_amount
+        if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD and cut is not None:
+            return True, cut, overheat_amount
         return False, target_temp, 0.0
-
-    overheat_amount = current_temp - target_temp
 
     try:
         overheat_monitor.initialize_room(room_name)
         room_data = overheat_monitor.history[room_name]
     except Exception:
         # Fallback if monitor unavailable
-        if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD:
-            adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-            return True, adjusted, overheat_amount
+        if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD and cut is not None:
+            return True, cut, overheat_amount
         return False, target_temp, 0.0
 
     if room_name in GENTLE_OVERHEAT_ROOMS:
-        return _gentle_overheat(current_temp, target_temp, room_data, run_interval_mins)
+        return _gentle_overheat(current_temp, target_temp, room_data, now)
 
-    # An explicit boost asks for its target, not an early coast below it. Retire
-    # the previous schedule's hold while below target. At/above target the existing
-    # overheat protection still applies, as do all window/away/weather interlocks.
-    if boost and current_temp < target_temp:
+    # The rate of rise, degrees per 15 minutes by the clock.
+    temp_rise_rate = _rise_rate(_note_reading(room_data, current_temp, now, run_interval_mins))
+
+    if cut is None:
         room_data["is_coasting"] = False
-        room_data["off_since_cycle"] = 0
-        room_data["consecutive_cycles"] = 0
-        room_data["temp_history"] = [current_temp]
+        room_data["off_since"]   = None
         return False, target_temp, 0.0
-
-    # Update temperature history (3-point moving average)
-    temp_history = room_data.get("temp_history", [])
-    temp_history.append(current_temp)
-    if len(temp_history) > 3:
-        temp_history.pop(0)
-    room_data["temp_history"] = temp_history
-
-    # Normalise rate to degC per 15 min so thresholds stay human-readable
-    # regardless of run interval (e.g. 5-min or 10-min polling)
-    if len(temp_history) >= 2:
-        raw_rate        = (temp_history[-1] - temp_history[0]) / (len(temp_history) - 1)
-        temp_rise_rate  = raw_rate * (15.0 / run_interval_mins)
-    else:
-        temp_rise_rate = 0.0
 
     was_overheating   = room_data.get("consecutive_cycles", 0) > 0
     rate_threshold    = ROOM_SPECIFIC_RATE_THRESHOLDS.get(room_name, OVERHEAT_RATE_THRESHOLD)
     coast_margin      = ROOM_COAST_MARGINS.get(room_name, OVERHEAT_COAST_MARGIN)
-    min_off_cycles    = max(1, OVERHEAT_MIN_OFF_MINUTES // run_interval_mins)
+    min_off_secs      = OVERHEAT_MIN_OFF_MINUTES * 60
 
     # TIER 0: Coast closure
     if temp_rise_rate > 0 and overheat_amount > -coast_margin:
-        room_data["is_coasting"]    = True
-        room_data["off_since_cycle"] = room_data.get("off_since_cycle", 0) + 1
-        adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-        return True, adjusted, overheat_amount
+        room_data["is_coasting"] = True
+        _hold_starts(room_data, now)
+        return True, cut, overheat_amount
 
     # Coast complete: room stopped rising
     # Only release if room has also dropped back near target — if it is still
@@ -1751,26 +1952,24 @@ def check_overheating(current_temp, target_temp, room_name,
     # OVERHEAT_SANITY_FLOOR below target (1.25.0, review finding 6). It used to reopen as
     # soon as the rise stopped, after a single five-minute cycle.
     if room_data.get("is_coasting", False) and temp_rise_rate <= 0:
-        off_cycles = room_data.get("off_since_cycle", 0)
         if overheat_amount <= OVERHEAT_TRIGGER_THRESHOLD:
-            if off_cycles >= min_off_cycles or overheat_amount < -OVERHEAT_SANITY_FLOOR:
-                room_data["is_coasting"]     = False
-                room_data["off_since_cycle"] = 0
+            if (_held_secs(room_data, now) >= min_off_secs
+                    or overheat_amount < -OVERHEAT_SANITY_FLOOR):
+                room_data["is_coasting"] = False
+                room_data["off_since"]   = None
                 return False, target_temp, 0.0
-            room_data["off_since_cycle"] = off_cycles + 1
-            adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-            return True, adjusted, overheat_amount
-        room_data["is_coasting"]     = False
-        room_data["off_since_cycle"] = 0
+            _hold_starts(room_data, now)
+            return True, cut, overheat_amount
+        room_data["is_coasting"] = False
+        room_data["off_since"]   = None
         # Still above threshold — fall through to Tier 2
 
     room_data["is_coasting"] = False
 
     # TIER 1: Predictive closure
     if temp_rise_rate > rate_threshold and overheat_amount > -OVERHEAT_PREDICTIVE_MARGIN:
-        room_data["off_since_cycle"] = room_data.get("off_since_cycle", 0) + 1
-        adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-        return True, adjusted, overheat_amount
+        _hold_starts(room_data, now)
+        return True, cut, overheat_amount
 
     # TIER 2 / TIER 3: Threshold and recovery
     if was_overheating:
@@ -1778,31 +1977,25 @@ def check_overheating(current_temp, target_temp, room_name,
         # used the same 0.3 degC as the minimum-time branch below, so that branch could
         # never be reached and the 45 minutes never applied (1.25.0, review finding 6).
         if overheat_amount < -OVERHEAT_SANITY_FLOOR:
-            room_data["off_since_cycle"]    = 0
+            room_data["off_since"]          = None
             room_data["consecutive_cycles"] = 0
             return False, target_temp, 0.0
 
-        off_cycles = room_data.get("off_since_cycle", 0)
-        room_data["off_since_cycle"] = off_cycles + 1
-
-        min_time_elapsed = off_cycles >= min_off_cycles
+        min_time_elapsed = _held_secs(room_data, now) >= min_off_secs
         cooled_to_floor  = overheat_amount < -OVERHEAT_REOPEN_FLOOR
+        _hold_starts(room_data, now)
 
         if min_time_elapsed and cooled_to_floor:
-            room_data["off_since_cycle"] = 0
+            room_data["off_since"] = None
             return False, target_temp, 0.0
-        else:
-            adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-            return True, adjusted, overheat_amount
+        return True, cut, overheat_amount
 
-    else:
-        if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD:
-            room_data["off_since_cycle"] = 1
-            adjusted = max(OVERHEAT_MIN_SETPOINT, target_temp - OVERHEAT_BACKOFF)
-            return True, adjusted, overheat_amount
+    if overheat_amount > OVERHEAT_TRIGGER_THRESHOLD:
+        room_data["off_since"] = now
+        return True, cut, overheat_amount
 
-    room_data["off_since_cycle"] = 0
-    room_data["is_coasting"]     = False
+    room_data["off_since"]   = None
+    room_data["is_coasting"] = False
     return False, target_temp, 0.0
 
 
@@ -1840,7 +2033,7 @@ def get_log_message(message_code, room_name, current_setpoint, new_temp,
         13: "Both out mode",
         14: "Radiator off",
         15: "Freeze protection",
-        17: f"Overheat  {overheat_amount:>+5.1f}degC  (valve closed)" if overheat_amount is not None else "Overheat (valve closed)",
+        17: _overheat_action(overheat_amount),
         18: "Capped at max temp",
         23: f"Above Target {overheat_amount:>+5.1f}degC  (solar gain)" if overheat_amount is not None else "Above Target   (solar gain)",
         19: "Window/door closed  (valve restored)",
@@ -1852,6 +2045,28 @@ def get_log_message(message_code, room_name, current_setpoint, new_temp,
 
     action = action_map.get(message_code, "Status update")
     return f"{room_name.ljust(18)} {current_str.rjust(9)} {schedule_str.rjust(9)} {newset_str.rjust(9)}  {action}"
+
+
+def _overheat_action(overheat_amount):
+    """The action column for message 17. A room turned down while still below its target
+    (the coast and predictive tiers) is not overheating, and is not called so (review
+    07-12-2026, finding 40)."""
+    if overheat_amount is None:
+        return "Overheat (valve closed)"
+    if overheat_amount <= 0:
+        return f"Early cut {overheat_amount:>+5.1f}degC  (still warming)"
+    return f"Overheat  {overheat_amount:>+5.1f}degC  (valve closed)"
+
+
+def _overheat_reason(t, overheat_amount):
+    """The reason for message 17, with the amount signed by the format, never by a
+    literal '+' (finding 40: a room 0.4 below target read 'Overheat +-0.4degC')."""
+    if overheat_amount is not None and overheat_amount > 0:
+        return f"Reduced to {t} - Overheat {overheat_amount:+.1f}degC above target"
+    if overheat_amount is not None and overheat_amount < 0:
+        return (f"Reduced to {t} - Still warming, turned down early "
+                f"{-overheat_amount:.1f}degC below target")
+    return f"Reduced to {t} - Overheat prevention"
 
 
 def get_reason_line(message_code, new_temp, overheat_amount=None):
@@ -1872,9 +2087,8 @@ def get_reason_line(message_code, new_temp, overheat_amount=None):
         13: f"Reduced to {t} - Both out mode active",
         14: f"Set to {t} - Radiator turned off",
         15: f"Set to {t} - Freeze protection active",
-        17: (f"Reduced to {t} - Overheat +{overheat_amount:.1f}degC above target"
-             if overheat_amount else f"Reduced to {t} - Overheat prevention"),
-        23: (f"Above target {t} - Solar/passive gain (+{overheat_amount:.1f}degC)"
+        17: _overheat_reason(t, overheat_amount),
+        23: (f"Above target {t} - Solar/passive gain ({overheat_amount:+.1f}degC)"
              if overheat_amount else f"Above target {t} - Passive warmth"),
         18: f"Capped at {t} - Maximum temperature limit reached",
         19: f"Restored to {t} - Window/door closed",
@@ -2289,6 +2503,10 @@ def process_room_temperature(
         # quiet by default; the per-room lines always reach log_buffer and so the
         # plugin's own daily log file regardless.
         event_log_dump=True,
+        # The moment this heating cycle was due, seconds since the epoch (review
+        # 07-12-2026, finding 5): every overheat wait is measured from it, so a room
+        # judged a few seconds into a slow cycle is not judged early. The clock when None.
+        cycle_epoch=None,
 ):
     """
     Process temperature update for one room.
@@ -2320,6 +2538,7 @@ def process_room_temperature(
         last_setpoints = {}
     if last_messages is None:
         last_messages = {}
+    judged_at = cycle_epoch if _is_epoch(cycle_epoch) else time.time()
 
     dev_radiator    = None
     dev_temp        = None
@@ -2453,7 +2672,7 @@ def process_room_temperature(
             else:
                 _note_zone_reading(room_name, None, log_buffer=log_buffer)
         if dev_temp is None:
-            _release_overheat_hold(overheat_monitor, room_name, None)
+            _release_overheat_hold(overheat_monitor, room_name, None, judged_at)
 
     except KeyError:
         _log(f"ERROR: RAMSES device {ha_device_id} not found for {room_name}", level="ERROR", log_buffer=log_buffer)
@@ -2517,12 +2736,12 @@ def process_room_temperature(
             # A boost asks for its temperature for as long as it runs (1.30.0). The
             # valve shuts by itself at 22, so turning the setting down as well only made
             # the Heating page show 14 or 16 in a room that had been boosted.
-            _release_overheat_hold(overheat_monitor, room_name, dev_temp)
+            _release_overheat_hold(overheat_monitor, room_name, dev_temp, judged_at)
             is_overheating, adjusted_temp, overheat_amt = False, overheat_target, 0.0
         else:
             is_overheating, adjusted_temp, overheat_amt = check_overheating(
                 dev_temp, overheat_target, room_name, overheat_monitor, run_interval_mins,
-                boost=boost_applies
+                now=judged_at
             )
         is_passive = False
         # The Conservatory's shut sliding door holds it at 12, and an overheat cut must
@@ -2535,10 +2754,12 @@ def process_room_temperature(
         if is_overheating:
             new_temp        = adjusted_temp
             overheat_amount = overheat_amt
-            # Passive warmth: valve has been off 3+ cycles — solar/internal gain, not TRV issue
-            if overheat_monitor is not None:
-                off_cycles = overheat_monitor.history.get(room_name, {}).get("off_since_cycle", 0)
-                is_passive = off_cycles >= 3
+            # Passive warmth: still above target with the radiator turned down for
+            # OVERHEAT_PASSIVE_MINUTES by the clock - the sun or the rest of the house, not
+            # the radiator. A room turned down early while still below its target is not
+            # warm at all (review 07-12-2026, finding 40).
+            if overheat_monitor is not None and overheat_amt > 0:
+                is_passive = _passive_warmth(overheat_monitor, room_name, judged_at)
             message = 23 if is_passive else 17
 
         if overheat_monitor is not None:
@@ -2554,6 +2775,7 @@ def process_room_temperature(
                 outdoor_temp    = current_outdoor_temp,
                 is_passive      = is_passive,
                 reduced_temp    = adjusted_temp if is_overheating else None,
+                now             = judged_at,
             )
 
     # --- Special room rules ---

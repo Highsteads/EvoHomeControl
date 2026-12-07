@@ -50,6 +50,18 @@ HISTORY_MAX_AGE_SECS   = 3600
 # does. Before 1.18.0 a failed send was recorded as sent and never tried again.
 ALERT_RETRY_SECS       = 1800
 
+# Too warm for this long, by the clock, is the "too warm for six hours" alert, and back to
+# normal for this long is its all-clear (review 07-12-2026, finding 5). Both were counted in
+# heating checks, and every extra check a window, a door, a boost or a settings save asks
+# for counted as five minutes, so a busy door brought them forward.
+CRITICAL_DURATION_SECS = 6 * 3600
+ALL_CLEAR_SECS         = 30 * 60
+
+# The time too warm is added up between readings, each step at most this many heating
+# intervals, so a spell with nothing heard (a restart, a zone that stopped reporting) is
+# not counted as hours too warm.
+JUDGED_STEP_INTERVALS  = 2
+
 # A room counts as overheating only after the heating has turned its radiator down, so
 # every alert this monitor could send says "too warm, radiator already down". Nearly always
 # that is the room cooling slowly (sun on the Conservatory, heat in the walls), and CliveS
@@ -134,6 +146,38 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+# Counters saved by the versions before 07-12-2026, and the start time each became. A count
+# of heating checks has no start time, so a running one is taken as started when the
+# history is loaded: the wait starts again, which is the safe way round.
+_OLD_COUNTERS = (("off_since_cycle",    "off_since"),
+                 ("gentle_over_cycles", "gentle_over_since"),
+                 ("stable_cycles",      "stable_since"))
+
+
+def _upgrade_room(room_data, now):
+    """Bring one room's saved record up to the timed layout. Never raises on odd values."""
+    for old, new in _OLD_COUNTERS:
+        count = room_data.pop(old, None)
+        if new not in room_data:
+            room_data[new] = now if _number(count) and count > 0 else None
+    judged = room_data.pop("judged_cycles", None)
+    if not _number(judged):
+        judged = room_data.get("consecutive_cycles")   # what 1.26.0 counted as judged
+    if "judged_secs" not in room_data:
+        room_data["judged_secs"] = 0.0
+        room_data["judged_at"]   = now if _number(judged) and judged > 0 else None
+    if "overheat_since" not in room_data:
+        count = room_data.get("consecutive_cycles")
+        room_data["overheat_since"] = now if _number(count) and count > 0 else None
+    # The rate of rise needs the time of each reading; a list of bare temperatures from
+    # before is dropped, and the rate starts again from the next readings.
+    kept = room_data.get("temp_history")
+    if not isinstance(kept, list) or not all(
+            isinstance(pair, list) and len(pair) == 2 and _number(pair[0]) and _number(pair[1])
+            for pair in kept):
+        room_data["temp_history"] = []
+
+
 def _deg(value):
     """12.0 -> '12', 12.5 -> '12.5'."""
     text = f"{value:.1f}".rstrip("0").rstrip(".")
@@ -155,7 +199,8 @@ class OverheatMonitor:
     - All-clear notifications when rooms return to normal
 
     history_path: absolute path to JSON persistence file (in plugin data dir)
-    run_interval_mins: heating cycle interval (derived timer constants scale with it)
+    run_interval_mins: heating cycle interval. Every wait is measured by the clock; the
+    interval only bounds how much time one step between two readings can add.
     """
 
     def __init__(self, history_path, run_interval_mins=5):
@@ -171,9 +216,9 @@ class OverheatMonitor:
         self.run_interval_mins        = run_interval_mins
 
         self.critical_overheat_temp   = ALERT_CRITICAL_TEMP
-        self.critical_duration_cycles = (6 * 60) // run_interval_mins   # 6 hours
+        self.critical_duration_secs   = CRITICAL_DURATION_SECS
         self.persistent_overheat_temp = ALERT_PERSISTENT_TEMP
-        self.all_clear_cycles         = max(2, 30 // run_interval_mins)  # 30 min stable
+        self.all_clear_secs           = ALL_CLEAR_SECS
         self.outdoor_suppress_temp    = 12.0  # Suppress alerts if outdoor > 12°C
         # Minutes with no overheat judgement after a room's target steps down. plugin.py
         # sets it from the "overheatHoldOffMins" setting through coerce_holdoff_mins().
@@ -232,7 +277,16 @@ class OverheatMonitor:
                 return {}
             try:
                 with open(self.history_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
+                    saved = json.load(f)
+                if not isinstance(saved, dict):
+                    raise ValueError("it is not laid out as this plugin writes it")
+                now = time.time()
+                rooms = {}
+                for room_name, room_data in saved.items():
+                    if isinstance(room_data, dict):
+                        _upgrade_room(room_data, now)
+                        rooms[room_name] = room_data
+                return rooms
             except Exception as e:
                 _slog(
                     f"[OverheatMonitor] Error loading history: {e}",
@@ -271,19 +325,24 @@ class OverheatMonitor:
     def initialize_room(self, room_name):
         """Ensure room entry exists in history with all required keys."""
         if room_name not in self.history:
+            # The *_since and *_at keys are seconds since the epoch, None when not running.
             self.history[room_name] = {
                 "consecutive_cycles":  0,
+                "overheat_since":      None,
                 "max_overheat":        0.0,
                 "alert_sent":          False,
                 "alert_type":          None,
                 "alert_timestamp":     None,
                 "last_update":         None,
-                "stable_cycles":       0,
+                "stable_since":        None,
                 "all_clear_sent":      True,
-                "off_since_cycle":     0,
+                "off_since":           None,
                 "temp_history":        [],
                 "is_coasting":         False,
-                "judged_cycles":       0,
+                "gentle_active":       False,
+                "gentle_over_since":   None,
+                "judged_secs":         0.0,
+                "judged_at":           None,
                 "target_dropped_at":   None,
                 "target_dropped_from": None,
                 "target_dropped_to":   None,
@@ -330,22 +389,46 @@ class OverheatMonitor:
         age     = (time.time() if now is None else now) - dropped_at
         return 0 <= age < holdoff
 
+    def _count_judged(self, room_data, judge_amount, now):
+        """Add the time since the last reading judged too warm to the room's total.
+
+        Only a reading above the target it is judged against counts (a room turned down
+        early while still rising is not too warm), and only the time between two such
+        readings, each step at most JUDGED_STEP_INTERVALS heating intervals. Any other
+        reading pauses the count without clearing it."""
+        total = room_data.get("judged_secs")
+        if not _number(total) or total < 0:
+            total = 0.0
+        if judge_amount <= 0:
+            room_data["judged_secs"] = total
+            room_data["judged_at"]   = None
+            return
+        last = room_data.get("judged_at")
+        if _number(last) and now > last:
+            total += min(now - last, JUDGED_STEP_INTERVALS * self.run_interval_mins * 60)
+        room_data["judged_secs"] = total
+        room_data["judged_at"]   = now
+
     def update_room(self, room_name, is_overheating, overheat_amount,
                     current_temp, target_temp, outdoor_temp, is_passive=False,
-                    reduced_temp=None):
+                    reduced_temp=None, now=None):
         """
         Update overheat tracking for a room and send alerts if thresholds crossed.
         Called every heating cycle for every room regardless of overheat state.
 
         target_temp is the target the decision was judged against, and reduced_temp the
-        setting it chose (1.25.0), so the alert quotes the real arithmetic.
+        setting it chose (1.25.0), so the alert quotes the real arithmetic. `now` is the
+        moment the reading was judged at (the start of its heating cycle), the clock when
+        None: the six hours and the all-clear's 30 minutes are measured by it.
         """
         self.initialize_room(room_name)
         room_data = self.history[room_name]
 
         # A step down in the target starts the hold-off (1.27.0). Read before the new
         # target is stored below.
-        now = time.time()
+        if now is None:
+            now = time.time()
+        previous_temp = room_data.get("current_temp")
         self._note_target_change(room_data, room_data.get("target_temp"), target_temp, now)
 
         # Store current conditions for alert messages
@@ -361,8 +444,10 @@ class OverheatMonitor:
             room_config = self.room_specific_thresholds[room_name]
             if not room_config.get("monitor_enabled", True):
                 room_data["consecutive_cycles"] = 0
-                room_data["judged_cycles"]      = 0
-                room_data["stable_cycles"]      = 0
+                room_data["overheat_since"]     = None
+                room_data["judged_secs"]        = 0.0
+                room_data["judged_at"]          = None
+                room_data["stable_since"]       = None
                 return
             critical_temp   = room_config.get("critical_overheat_temp",   self.critical_overheat_temp)
             persistent_temp = room_config.get("persistent_overheat_temp", self.persistent_overheat_temp)
@@ -371,13 +456,10 @@ class OverheatMonitor:
             persistent_temp = self.persistent_overheat_temp
 
         if is_overheating:
-            # A history file saved before 1.27.0 has no judged_cycles: carry on from
-            # the count it does have.
-            judged_before = room_data.get("judged_cycles")
-            if not isinstance(judged_before, int) or isinstance(judged_before, bool):
-                judged_before = room_data["consecutive_cycles"]
-            room_data["consecutive_cycles"] += 1
-            room_data["stable_cycles"]       = 0
+            room_data["consecutive_cycles"] = room_data.get("consecutive_cycles", 0) + 1
+            if not _number(room_data.get("overheat_since")):
+                room_data["overheat_since"] = now
+            room_data["stable_since"] = None
 
             # The target has only just stepped down, so the room is "too warm" because
             # it is still at the temperature it was heated to. The radiator is turned
@@ -391,14 +473,16 @@ class OverheatMonitor:
             # hours of real overheating before the step down still stand.
             judge_amount = overheat_amount
             dropped_from = room_data.get("target_dropped_from")
+            earlier      = False
             if self.in_target_drop_holdoff(room_name, now):
                 over_earlier = (current_temp - dropped_from
                                 if _number(current_temp) and _number(dropped_from) else None)
                 if over_earlier is None or over_earlier < min(persistent_temp, critical_temp):
-                    room_data["judged_cycles"] = judged_before
+                    room_data["judged_at"] = None
                     return
                 judge_amount = over_earlier
-            room_data["judged_cycles"] = judged_before + 1
+                earlier      = True
+            self._count_judged(room_data, judge_amount, now)
 
             if overheat_amount > room_data["max_overheat"]:
                 room_data["max_overheat"] = overheat_amount
@@ -419,17 +503,28 @@ class OverheatMonitor:
                 should_alert = True
                 alert_type   = "CRITICAL_IMMEDIATE"
             elif (judge_amount >= persistent_temp and not still_cooling and
-                  room_data["judged_cycles"] >= self.critical_duration_cycles):
+                  room_data["judged_secs"] >= self.critical_duration_secs):
                 should_alert = True
                 alert_type   = "CRITICAL_PERSISTENT"
 
             if should_alert and not room_data["alert_sent"]:
                 if not ALERT_WHEN_RADIATOR_DOWN:
-                    _slog(
-                        f"[OverheatMonitor] {room_name} is {overheat_amount:.1f} degrees over "
-                        f"its target with its radiator already turned down - no alert sent, "
-                        f"the room is cooling."
-                    )
+                    # Said once per spell, and only what is known (review 07-12-2026,
+                    # finding 44): nothing here shows the room is cooling, and a valve
+                    # stuck open looks just the same, so a room still getting warmer, or
+                    # six degrees over, is told to have its valve checked.
+                    against = (f"the {_deg(dropped_from)} it had before its target came down"
+                               if earlier else "its target")
+                    rising = (_number(previous_temp) and _number(current_temp)
+                              and current_temp > previous_temp)
+                    line = (f"[OverheatMonitor] {room_name} is {_degrees(judge_amount)} over "
+                            f"{against} with its radiator already turned down, so no alert "
+                            f"is sent.")
+                    if alert_type == "CRITICAL_IMMEDIATE" or rising:
+                        line += (" If it keeps getting warmer, check the valve and its "
+                                 "batteries.")
+                    _slog(line, level="WARNING" if alert_type == "CRITICAL_IMMEDIATE"
+                          else "INFO")
                     room_data["alert_sent"]     = True
                     room_data["alert_type"]     = "PASSIVE_GAIN"
                     room_data["all_clear_sent"] = False
@@ -449,12 +544,12 @@ class OverheatMonitor:
                     room_data["all_clear_sent"]  = False
                 else:
                     retry_at = room_data.get("alert_retry_at")
-                    if retry_at is None or time.time() >= retry_at:
+                    if retry_at is None or now >= retry_at:
                         # The trigger fires once per overheat, on the first try; a
                         # retry is about the notification, not a new event.
                         delivered = self.send_critical_alert(
                             room_name, alert_type, overheat_amount,
-                            fire_event=retry_at is None)
+                            fire_event=retry_at is None, now=now)
                         if delivered:
                             room_data["alert_sent"]      = True
                             room_data["alert_type"]      = alert_type
@@ -462,18 +557,22 @@ class OverheatMonitor:
                             room_data["all_clear_sent"]  = False
                             room_data["alert_retry_at"]  = None
                         else:
-                            room_data["alert_retry_at"]  = time.time() + ALERT_RETRY_SECS
+                            room_data["alert_retry_at"]  = now + ALERT_RETRY_SECS
 
         else:
             room_data["consecutive_cycles"] = 0
-            room_data["judged_cycles"]      = 0
-            room_data["stable_cycles"]     += 1
+            room_data["overheat_since"]     = None
+            room_data["judged_secs"]        = 0.0
+            room_data["judged_at"]          = None
+            stable_since = room_data.get("stable_since")
+            if not _number(stable_since) or stable_since > now:
+                room_data["stable_since"] = stable_since = now
             # An alert still waiting to be delivered is dropped once the room is fine.
             room_data["alert_retry_at"]     = None
 
             if (room_data["alert_sent"] and
                     not room_data["all_clear_sent"] and
-                    room_data["stable_cycles"] >= self.all_clear_cycles):
+                    now - stable_since >= self.all_clear_secs):
                 suppressed_types = {"PASSIVE_GAIN", "OUTDOOR_SUPPRESSED"}
                 if room_data.get("alert_type") in suppressed_types:
                     # Was suppressed — reset silently, no Pushover all-clear
@@ -492,13 +591,17 @@ class OverheatMonitor:
     # Alert sending
     # ------------------------------------------------------------------
 
-    def send_critical_alert(self, room_name, alert_type, overheat_amount, fire_event=True):
+    def send_critical_alert(self, room_name, alert_type, overheat_amount, fire_event=True,
+                            now=None):
         """Send a critical overheat alert by Pushover and email.
 
         Returns True when at least one channel took it, or when neither is set up
         (then there is nothing to try again). False means every channel that is set
-        up refused it, and the caller tries again after ALERT_RETRY_SECS.
+        up refused it, and the caller tries again after ALERT_RETRY_SECS. `now` is the
+        moment the reading was judged at, the clock when None.
         """
+        if now is None:
+            now = time.time()
         room_data    = self.history[room_name]
         current_temp = room_data["current_temp"]
         target_temp  = room_data["target_temp"]
@@ -509,18 +612,18 @@ class OverheatMonitor:
         reduced_temp = room_data.get("reduced_temp")
         if not isinstance(reduced_temp, (int, float)):
             reduced_temp = max(12.0, target_temp - 6.0)
-        # How long the room has been JUDGED too warm: the hold-off after a step down in
-        # its target is left out, so "too warm for about 6 hours" is six hours of it.
-        judged = room_data.get("judged_cycles")
-        if not isinstance(judged, int) or isinstance(judged, bool):
-            judged = room_data["consecutive_cycles"]
-        hours        = (judged * self.run_interval_mins) / 60.0
+        # How long the room has been JUDGED too warm, by the clock: the hold-off after a
+        # step down in its target is left out, so "too warm for about 6 hours" is six
+        # hours of it.
+        judged_secs = room_data.get("judged_secs")
+        if not _number(judged_secs) or judged_secs < 0:
+            judged_secs = 0.0
+        hours        = judged_secs / 3600.0
         passive      = bool(room_data.get("passive"))
-        # How long the heating has had this radiator turned down, by its own count.
-        off_cycles = room_data.get("off_since_cycle", 0)
-        if not isinstance(off_cycles, int) or isinstance(off_cycles, bool):
-            off_cycles = 0
-        down_hours   = (off_cycles * self.run_interval_mins) / 60.0
+        # How long the heating has had this radiator turned down, by the clock.
+        off_since = room_data.get("off_since")
+        down_secs = now - off_since if _number(off_since) and now >= off_since else 0.0
+        down_hours   = down_secs / 3600.0
 
         title = f"The {room_name} is {_degrees(overheat_amount)} too warm"
         if alert_type == "CRITICAL_IMMEDIATE":
@@ -538,7 +641,6 @@ class OverheatMonitor:
         # is only claimed for a room that is no warmer than that setting; a room above
         # it is told so, because the step down does not explain it.
         stepped    = ""
-        now        = time.time()
         dropped_at = room_data.get("target_dropped_at")
         dropped_from = room_data.get("target_dropped_from")
         dropped_to   = room_data.get("target_dropped_to")
@@ -555,10 +657,10 @@ class OverheatMonitor:
         # target had dropped. The heating's own count starts again when a coast ends with
         # the radiator still down, so "just" is only said when the room has not already
         # been judged too warm for ten minutes or more.
-        if off_cycles * self.run_interval_mins >= 10:
+        if down_secs >= 600:
             turned_down = (f" The heating has had its radiator turned down for "
                            f"{_duration_text(down_hours)}, now to {_degrees(reduced_temp)}")
-        elif judged * self.run_interval_mins >= 10:
+        elif judged_secs >= 600:
             turned_down = (f" The heating has turned its radiator down to "
                            f"{_degrees(reduced_temp)}")
         else:
@@ -706,19 +808,29 @@ class OverheatMonitor:
         # Snapshot the items: these status readers run on the menu/action thread
         # while the cycle thread's update_room may add a room key — iterating the
         # live dict would risk 'dictionary changed size during iteration'.
+        now = time.time()
         for room_name, data in sorted(list(self.history.items())):
             if data.get("consecutive_cycles", 0) > 0:
                 found = True
-                hours      = (data["consecutive_cycles"] * self.run_interval_mins) / 60.0
-                off_cycles = data.get("off_since_cycle", 0)
-                if off_cycles >= 3:
+                # How long, by the clock, since the first reading of this spell.
+                since = data.get("overheat_since")
+                if _number(since) and now >= since:
+                    duration = f" for {(now - since) / 3600.0:.1f}h"
+                else:
+                    duration = ""
+                current = data.get("current_temp")
+                target  = data.get("target_temp")
+                # A room turned down early while still below its target is not too
+                # warm (review 07-12-2026, finding 40), so it is not called overheating.
+                if _number(current) and _number(target) and current <= target:
+                    label = "Turned down early (still warming)"
+                elif data.get("passive"):
                     label = "Above Target (solar/passive)"
                 else:
                     label = "Overheating (radiator)"
-                lines.append(
-                    f"{room_name:<20s} - {label} for {hours:.1f}h "
-                    f"(max {data['max_overheat']:+.1f}degC)"
-                )
+                worst = data.get("max_overheat")
+                worst = f" (max {worst:+.1f}degC)" if _number(worst) and worst > 0 else ""
+                lines.append(f"{room_name:<20s} - {label}{duration}{worst}")
                 if data.get("alert_sent"):
                     alert_labels = {
                         "PASSIVE_GAIN":       "Passive gain (no alert sent)",
@@ -735,11 +847,16 @@ class OverheatMonitor:
         return "\n".join(lines)
 
     def get_overheating_rooms(self):
-        """Return sorted list of room names currently overheating."""
+        """Return sorted list of room names currently above their target.
+
+        A room the heating has turned down early while it is still below its target
+        is left out (review 07-12-2026, finding 40): it is not too warm."""
         # Snapshot for the same cross-thread reason as get_status_summary.
         return sorted(
             r for r, d in list(self.history.items())
             if d.get("consecutive_cycles", 0) > 0
+            and _number(d.get("current_temp")) and _number(d.get("target_temp"))
+            and d["current_temp"] > d["target_temp"]
         )
 
     def reset_all_tracking(self):

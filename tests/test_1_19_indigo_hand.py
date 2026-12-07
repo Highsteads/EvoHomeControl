@@ -191,7 +191,7 @@ class TestTheRecord(_Base):
 
     def test_send_setpoint_records_what_it_sent(self):
         zone = FakeZone()
-        before = datetime.now()
+        before = house_now().replace(microsecond=0)    # the record is house time (07-12-2026)
         hl.send_setpoint(zone, 17.5)
         value, when, epoch = hl._SENT[zone.id]
         self.assertEqual(value, 17.5)

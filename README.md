@@ -2,7 +2,7 @@
 
 **Runs a Honeywell Evohome house room by room from Indigo, around the clock, with no cloud involved.**
 
-**Version:** 1.35.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
+**Version:** 1.35.4 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
 
 **[Read the full guide](https://highsteads.github.io/EvoHomeControl/)** — setting up, how each room's temperature is decided, and what to do when something goes wrong.
 
@@ -47,6 +47,8 @@ It needs:
 The [full guide](https://highsteads.github.io/EvoHomeControl/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.35.4** - The second batch of fixes from the heating review. Outdoor temperatures are now read in the unit the Ecowitt plugin is set to, a missing location no longer leaves every radiator at 8, a failed setting is simply tried again at the next check, the October clock change no longer renews every room at every check, and the overheat rules are timed by the clock and never call a room that is still warming up overheating.
 
 **v1.35.3** - Fixes from a deep review of the heating. A room changed by hand after Cancel Timed Boost now keeps the change for its hour, a window sensor that stops reporting can no longer hold a radiator at 8 for ever, a room with no fresh temperature still follows its plan, and the plugin no longer mistakes a late echo of its own setting for somebody changing it by hand.
 

@@ -176,12 +176,22 @@ def test_permanent_when_override_minutes_is_zero(hl, wire):
     assert wire.permanent == [(7, 19.0)] and wire.ramses.calls == []
 
 
-def test_an_error_from_ramses_falls_back_to_permanent_and_says_so(hl, wire):
+def test_an_error_from_ramses_is_a_refusal_not_a_permanent_send(hl, wire):
+    """Review 07-12-2026, finding 108: an exception used to send every room permanent
+    settings for 15 minutes, as if timed ones were unsupported."""
     hl.set_override_minutes(120)
     wire.ramses.raises = RuntimeError("busy")
+    assert hl.send_setpoint(_zone(7), 19.0) is False
+    assert wire.permanent == []
+    assert "RuntimeError" in hl.last_refusal(_zone(7))
+
+
+def test_a_ramses_too_old_for_timed_settings_gets_permanent_ones_and_says_so(hl, wire):
+    hl.set_override_minutes(120)
+    wire.ramses.pluginVersion = "1.11.0"
     assert hl.send_setpoint(_zone(7), 19.0) is True
-    assert wire.permanent == [(7, 19.0)]
-    assert any("Could not send a timed setpoint" in m for m, _ in wire.lines)
+    assert wire.permanent == [(7, 19.0)] and wire.ramses.calls == []
+    assert any("too old" in m and "1.12.0 or later" in m for m, _ in wire.lines)
 
 
 # ------------------------------------- RAMSES ESP not running (1.25.2, finding 3)
@@ -246,60 +256,46 @@ def test_the_cycle_keeps_its_cache_and_warns_once_while_ramses_is_off(hl, wire):
 
 def test_a_second_fallback_after_saving_the_settings_is_warned_again(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.11.0"
     hl.send_setpoint(_zone(7), 19.0)
     wire.lines.clear()
     hl.set_override_minutes(120)          # what closedPrefsConfigUi does on Save
     hl.send_setpoint(_zone(7), 19.0)
-    assert any("Could not send a timed setpoint" in m for m, _ in wire.lines)
+    assert any("too old" in m for m, _ in wire.lines)
 
 
-def test_after_a_failure_sends_stay_permanent_until_the_retry_time(hl, wire, monkeypatch):
-    """1.25.1: a failed timed send makes later sends permanent only for
-    OVERRIDE_RETRY_SECS, not until the settings are saved or the plugin restarts."""
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(hl.time, "time", lambda: clock[0])
+def test_an_error_for_one_room_leaves_the_next_room_timed(hl, wire):
+    """Until 07-12-2026 one exception sent every room permanent settings for 15 minutes."""
     hl.set_override_minutes(120)
     wire.ramses.raises = RuntimeError("busy")
     hl.send_setpoint(_zone(7), 19.0)
     wire.ramses.raises = None
-    clock[0] += hl.OVERRIDE_RETRY_SECS - 1
-    hl.send_setpoint(_zone(8), 19.0)
-    assert wire.ramses.calls == []
-    assert wire.permanent == [(7, 19.0), (8, 19.0)]
-    clock[0] += 1
-    hl.send_setpoint(_zone(9), 19.0)
-    assert wire.ramses.calls == [("setTemporarySetpoint", 9,
+    assert hl.send_setpoint(_zone(8), 19.0) is True
+    assert wire.ramses.calls == [("setTemporarySetpoint", 8,
                                   {"setpoint": "19.00", "minutes": "120"})]
+    assert wire.permanent == []
 
 
-def test_recovery_is_announced_and_the_next_outage_is_warned_again(hl, wire, monkeypatch):
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(hl.time, "time", lambda: clock[0])
+def test_an_upgrade_is_announced_and_a_later_old_version_warned_again(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.11.0"
     hl.send_setpoint(_zone(7), 19.0)
-    wire.ramses.raises = None
-    clock[0] += hl.OVERRIDE_RETRY_SECS
+    wire.ramses.pluginVersion = "1.18.0"
     wire.lines.clear()
     hl.send_setpoint(_zone(7), 19.0)
     assert any("reaching RAMSES ESP again" in m for m, _ in wire.lines)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.11.0"
     wire.lines.clear()
     hl.send_setpoint(_zone(7), 19.0)
-    assert any("Could not send a timed setpoint" in m for m, _ in wire.lines)
+    assert any("too old" in m for m, _ in wire.lines)
 
 
-def test_a_failure_that_lasts_is_warned_about_once(hl, wire, monkeypatch):
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(hl.time, "time", lambda: clock[0])
+def test_an_old_version_is_warned_about_once(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.11.0"
     for _ in range(4):
         hl.send_setpoint(_zone(7), 19.0)
-        clock[0] += hl.OVERRIDE_RETRY_SECS
-    warnings = [m for m, _ in wire.lines if "Could not send a timed setpoint" in m]
-    assert len(warnings) == 1
+    assert len([m for m, _ in wire.lines if "too old" in m]) == 1
 
 
 # ------------------------------- settings with an end time (1.25.3, finding 4)
@@ -318,30 +314,27 @@ def test_an_end_time_setting_goes_through_ramses(hl, wire):
                                   {"setpoint": "12.00", "until": UNTIL})]
 
 
-def test_the_warnings_name_the_ramses_version_each_kind_needs(hl, wire, monkeypatch):
+def test_the_warnings_name_the_ramses_version_each_kind_needs(hl, wire):
     """A setting with an end time needs RAMSES ESP 1.15.0; the warning said 1.12.0 (1.25.8)."""
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(hl.time, "time", lambda: clock[0])
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.11.0"
     hl.send_setpoint(_zone(7), 12.0, until=UNTIL)
     until_warning = [m for m, _ in wire.lines if "end time" in m]
     assert len(until_warning) == 1
     assert "1.15.0 or later" in until_warning[0] and "1.12.0" not in until_warning[0]
-    clock[0] += hl.OVERRIDE_RETRY_SECS
     wire.lines.clear()
     hl.send_setpoint(_zone(7), 19.0)
-    timed_warning = [m for m, _ in wire.lines if "Could not send a timed setpoint" in m]
+    timed_warning = [m for m, _ in wire.lines if "too old" in m]
     assert len(timed_warning) == 1
     assert "1.12.0 or later" in timed_warning[0] and "1.15.0" not in timed_warning[0]
 
 
-def test_a_failed_end_time_setting_warns_once_for_all_rooms(hl, wire, monkeypatch):
+def test_an_old_ramses_end_time_setting_warns_once_for_all_rooms(hl, wire, monkeypatch):
     """It used to warn for every room on every call: 12 lines each summer cycle."""
     clock = [1_800_000_000.0]
     monkeypatch.setattr(hl.time, "time", lambda: clock[0])
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.14.0"
     for cycle in range(3):
         for dev_id in (7, 8, 9):
             assert hl.send_setpoint(_zone(dev_id), 12.0, until=UNTIL) is True
@@ -351,31 +344,27 @@ def test_a_failed_end_time_setting_warns_once_for_all_rooms(hl, wire, monkeypatc
     assert len(wire.permanent) == 9
 
 
-def test_after_a_failure_end_time_settings_go_permanent_without_asking_ramses(hl, wire):
+def test_an_old_ramses_gets_end_time_settings_permanent_without_being_asked(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.14.0"
     hl.send_setpoint(_zone(7), 12.0, until=UNTIL)
-    wire.ramses.raises = None
     hl.send_setpoint(_zone(8), 12.0, until=UNTIL)
     assert wire.ramses.calls == []
     assert wire.permanent == [(7, 12.0), (8, 12.0)]
 
 
-def test_a_permanent_hold_is_not_resent_every_cycle_during_the_fallback(hl, wire):
+def test_a_permanent_hold_is_not_resent_every_cycle_on_an_old_ramses(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.14.0"
     hl.send_setpoint(_zone(7), 12.0, until=UNTIL)
     assert hl.needs_override_refresh(_until_zone(7, "permanent override"), until=UNTIL) is False
 
 
-def test_end_time_settings_are_tried_again_after_the_retry_time(hl, wire, monkeypatch):
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(hl.time, "time", lambda: clock[0])
+def test_end_time_settings_go_timed_once_ramses_is_updated(hl, wire):
     hl.set_override_minutes(120)
-    wire.ramses.raises = RuntimeError("busy")
+    wire.ramses.pluginVersion = "1.14.0"
     hl.send_setpoint(_zone(7), 12.0, until=UNTIL)
-    wire.ramses.raises = None
-    clock[0] += hl.OVERRIDE_RETRY_SECS
+    wire.ramses.pluginVersion = "1.15.0"
     # The zone now holds a permanent 12; the timed one is wanted again.
     assert hl.needs_override_refresh(_until_zone(7, "permanent override"), until=UNTIL) is True
     wire.lines.clear()

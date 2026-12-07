@@ -191,8 +191,11 @@ def test_the_end_of_a_refusal_is_said_once_the_controller_takes_the_twelve(
     monkeypatch.setattr(hl, "_ramses_running", lambda: True)
     _run(hl, rig, zone)
     assert rig.sent == [12.0]
+    # The controller shows the permanent 12 itself, mode as well as temperature
+    # (review 07-12-2026, finding 113), and reports after the send.
     zone.states["setpointHeat"] = "12.0"
-    zone.states["lastSeen"] = datetime.now().strftime(STAMP)
+    zone.states["zoneMode"] = "permanent override"
+    zone.states["lastSeen"] = _london(time.time() + 1)
     _run(hl, rig, zone)
     assert [msg for msg, _ in rig.lines if "reaching Evohome again" in msg] == [
         "Radiator settings are reaching Evohome again."]

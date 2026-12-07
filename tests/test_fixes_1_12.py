@@ -184,6 +184,7 @@ class TestOutdoorReadingAge(unittest.TestCase):
 
     def _ecowitt(self, temp, **states):
         _indigo.devices[self.DEV_ID] = FakeDevice(dict({"temperature": temp,
+                                                        "temperatureUnit": "degC",
                                                         "deviceOnline": True}, **states))
 
     def test_a_fresh_ecowitt_reading_is_used(self):
@@ -195,7 +196,8 @@ class TestOutdoorReadingAge(unittest.TestCase):
         self.assertEqual(self.w.get_outdoor_temp(), 9.5)
 
     def test_without_lastupdate_the_device_change_time_is_used(self):
-        _indigo.devices[self.DEV_ID] = FakeDevice({"temperature": 15.8, "deviceOnline": True},
+        _indigo.devices[self.DEV_ID] = FakeDevice({"temperature": 15.8, "temperatureUnit": "degC",
+                                                   "deviceOnline": True},
                                                   last_changed=datetime.now() - timedelta(hours=2))
         self.assertEqual(self.w.get_outdoor_temp(), 9.5)
 
@@ -384,12 +386,16 @@ class TestEnSuiteFloorHeating(unittest.TestCase):
         self.assertTrue(p.store["en_suite_morning_active"])
 
     # -- Plugin stopped across 10:00 ---------------------------------------------
+    # The restore runs from __init__ and sends nothing; the first morning check, after
+    # startup(), switches the floor (review 07-12-2026, finding 24).
     def test_a_morning_saved_as_running_is_switched_off_after_ten(self):
         self._heating()
         p = self._plugin()
         self._at(11)
         p._restore_en_suite_morning(True)
         self.assertFalse(p.store["en_suite_morning_active"])
+        self.assertEqual(self.sw.calls, [])
+        p._check_en_suite_morning()
         self.assertEqual(self.sw.calls, self.OFF)
 
     def test_a_morning_saved_as_running_carries_on_before_ten(self):
@@ -397,12 +403,15 @@ class TestEnSuiteFloorHeating(unittest.TestCase):
         self._at(8)
         p._restore_en_suite_morning(True)
         self.assertTrue(p.store["en_suite_morning_active"])
+        self.assertEqual(self.sw.calls, [])
+        p._check_en_suite_morning()
         self.assertEqual(self.sw.calls, self.ON)
 
     def test_nothing_saved_touches_nothing(self):
         p = self._plugin()
         self._at(11)
         p._restore_en_suite_morning(False)
+        p._check_en_suite_morning()
         self.assertEqual(self.sw.calls, [])
 
     # -- The heating cycle crossing 10:00 first ----------------------------------

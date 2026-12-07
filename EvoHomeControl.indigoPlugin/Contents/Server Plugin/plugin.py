@@ -5,13 +5,14 @@
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
 # Date:        07-12-2026 UK
-# Version:     1.35.3
+# Version:     1.35.4
 #
 # Release history: docs/changelog.md in the repository.
 
 import os
 import sys
 import json
+import math
 import shutil
 import tempfile
 import time
@@ -87,7 +88,7 @@ except ImportError:
 # Plugin modules
 # ---------------------------------------------------------------------------
 import log_stamp
-from weather          import WeatherData
+from weather          import WeatherData, ecowitt_celsius, unit_kind
 from overheat_monitor import OverheatMonitor, coerce_holdoff_mins, TARGET_DROP_HOLDOFF_MINS
 from heating_logic    import (
     process_room_temperature,
@@ -235,7 +236,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.3"
+PLUGIN_VERSION  = "1.35.4"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -275,22 +276,61 @@ def _safe_int(value, default=None):
         return default
 
 
-def _resolve_location(prefs, fallback_lat=0.0, fallback_lon=0.0):
-    """(latitude, longitude) for the weather lookup: IndigoSecrets.py first, then
-    the Configure dialog's boxes.
+def _usable_location(lat, lon):
+    """True for a real place: both coordinates read, inside the globe, and not 0,0,
+    which is open sea that no house sits on. NaN fails every comparison, so it fails."""
+    return (lat is not None and lon is not None
+            and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0
+            and not (lat == 0.0 and lon == 0.0))
 
-    The shipped IndigoSecrets_example.py carries LATITUDE = 0.0 and LONGITUDE = 0.0
-    as placeholders, and a copy of it used to win over the dialog because 0.0 is a
-    value. 0,0 is open sea that no house sits on, so a pair of zeros counts as NOT
-    set. Both coordinates must come from the same place: half a location from each
-    is not a location.
-    """
+
+def _secrets_location():
+    """IndigoSecrets.py's (LATITUDE, LONGITUDE) when they make a real place, else None.
+    The shipped IndigoSecrets_example.py carries 0.0 and 0.0 as placeholders, and a copy
+    of it used to win over the dialog because 0.0 is a value."""
     s_lat = _safe_float(_SECRETS_LATITUDE, None)
     s_lon = _safe_float(_SECRETS_LONGITUDE, None)
-    if s_lat is not None and s_lon is not None and not (s_lat == 0.0 and s_lon == 0.0):
-        return s_lat, s_lon
-    return (_safe_float(prefs.get("owmLatitude"), fallback_lat),
-            _safe_float(prefs.get("owmLongitude"), fallback_lon))
+    return (s_lat, s_lon) if _usable_location(s_lat, s_lon) else None
+
+
+def _resolve_location(prefs):
+    """(latitude, longitude) for the weather lookup: IndigoSecrets.py first, then the
+    Configure dialog's boxes, or (None, None) when neither gives a real place.
+
+    Both coordinates must come from the same place: half a location from each is not a
+    location. A blank box used to become 0.0, so blank boxes asked OpenWeatherMap about
+    open sea at about 27 degrees all year, and every radiator went to 8 (review
+    07-12-2026, finding 3). A blank, half-filled, unreadable or 0,0 pair is now no
+    location at all, and the weather module fetches nothing without one.
+    """
+    secrets = _secrets_location()
+    if secrets is not None:
+        return secrets
+    lat = _safe_float(prefs.get("owmLatitude"), None)
+    lon = _safe_float(prefs.get("owmLongitude"), None)
+    return (lat, lon) if _usable_location(lat, lon) else (None, None)
+
+
+def _location_field_errors(values):
+    """{field id: message} for Latitude and Longitude boxes that do not make a place.
+    Both blank is allowed (no OpenWeatherMap location); the caller skips this when
+    IndigoSecrets.py holds a location, because that one wins."""
+    texts = {key: str(values.get(key, "") or "").strip() for key in ("owmLatitude", "owmLongitude")}
+    if not any(texts.values()):
+        return {}
+    limits = {"owmLatitude": 90.0, "owmLongitude": 180.0}
+    errors = {}
+    numbers = {}
+    for key, text in texts.items():
+        number = _safe_float(text, None) if text else None
+        if not text:
+            errors[key] = "Fill in both boxes, or leave both blank."
+        elif number is None or not -limits[key] <= number <= limits[key]:
+            errors[key] = f"Not a {key[3:].lower()}: give a number from -{limits[key]:g} to {limits[key]:g}."
+        numbers[key] = number
+    if not errors and numbers["owmLatitude"] == 0.0 and numbers["owmLongitude"] == 0.0:
+        errors = {key: "0,0 is open sea, not a house." for key in texts}
+    return errors
 
 
 def _atomic_write_json(path, obj, **dump_kwargs):
@@ -410,6 +450,61 @@ def _hour_words(hour):
     if hour == 12:
         return "midday"
     return f"{hour}am" if hour < 12 else f"{hour - 12}pm"
+
+
+def _and_join(names):
+    """["a", "b", "c"] as "a, b and c", the way a person lists things."""
+    names = [str(n) for n in names]
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _cached_setpoint(value):
+    """A setpoint from setpoint_cache.json as a float, or None when it is not a number:
+    text that does not read as one, True or False, NaN or infinity (review 07-12-2026,
+    finding 26). Text that does read as a number, "18.5", is taken."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _cached_message(value):
+    """A message number from setpoint_cache.json as an int, or None when it is not a
+    whole number (finding 26)."""
+    number = _cached_setpoint(value)
+    if number is None or number != int(number):
+        return None
+    return int(number)
+
+
+_OVERRIDE_LENGTH_WORDS = {60: "an hour", 120: "two hours", 240: "four hours"}
+
+
+def _room_fault_effect():
+    """What a room whose check keeps failing is left with, for the fault line (review
+    07-12-2026, finding 22). A fault before the room's send means its setting is not
+    renewed: a timed one runs out and the Evohome controller's timetable takes over, a
+    permanent one stays. Either way the room's window, away and boost rules stop."""
+    try:
+        timed   = heating_logic._timed_overrides_on()
+        minutes = int(heating_logic._OVERRIDE["minutes"])
+    except Exception:
+        timed, minutes = None, 0
+    if timed is None:
+        return ("Until it clears, the room may not be set at all, so its window, away and "
+                "boost rules may not act.")
+    if timed:
+        length = _OVERRIDE_LENGTH_WORDS.get(minutes, f"{minutes} minutes")
+        return (f"Until it clears, the room may not be set at all: within {length} its last "
+                f"setting runs out and the Evohome controller's own timetable takes over, "
+                f"without the room's window, away and boost rules.")
+    return ("Until it clears, the room may not be set at all: it keeps the last setting the "
+            "plugin sent it, without its window, away and boost rules.")
 
 
 def _local_clock(value, fmt="%H:%M"):
@@ -650,6 +745,7 @@ class Plugin(indigo.PluginBase):
             bypass_temp    = _safe_float(self.pluginPrefs.get("weatherBypassTemp"), 6.0),
             ecowitt_dev_id = ecowitt_dev_id,
         )
+        self._warn_if_no_location(owm_key)
 
         # Overheat monitor
         self.overheat = OverheatMonitor(
@@ -747,6 +843,36 @@ class Plugin(indigo.PluginBase):
         the box is blank, never saved or not a number; 0 switches the wait off."""
         return coerce_holdoff_mins(prefs.get("overheatHoldOffMins", TARGET_DROP_HOLDOFF_MINS))
 
+    def validatePrefsConfigUi(self, values_dict):
+        """Refuse a Latitude and Longitude that do not make a place: one box filled and
+        the other blank, a box that is not a number or is off the globe, or 0,0. Both
+        blank is allowed. With a location in IndigoSecrets.py the boxes are not used, so
+        they are not checked (review 07-12-2026, finding 3)."""
+        errors = {} if _secrets_location() is not None else _location_field_errors(values_dict)
+        if not errors:
+            return True, values_dict
+        errors_dict = indigo.Dict()
+        for key, message in errors.items():
+            errors_dict[key] = message
+        errors_dict["showAlertText"] = (
+            "The weather location needs both a latitude (-90 to 90) and a longitude "
+            "(-180 to 180), and 0,0 is open sea. Leave both boxes blank if you do not use "
+            "OpenWeatherMap, or set LATITUDE and LONGITUDE in IndigoSecrets.py instead.")
+        return False, values_dict, errors_dict
+
+    def _warn_if_no_location(self, owm_key):
+        """Say, at startup and after each Configure save, that OpenWeatherMap has no
+        usable location: names the settings, never a value. Quiet without an OWM key,
+        which has its own warning, because then nothing is fetched anyway."""
+        if not owm_key or not self.weather or self.weather.has_location:
+            return
+        _log("[Weather] OpenWeatherMap has no usable location, so no weather is fetched "
+             "from it. Set both Latitude and Longitude in Configure (owmLatitude and "
+             "owmLongitude), or LATITUDE and LONGITUDE in IndigoSecrets.py: a blank, "
+             "half-filled, unreadable or 0,0 pair is not used. Until then the outdoor "
+             f"temperature comes from the Ecowitt sensor, or the fallback of "
+             f"{self.weather.bypass_temp:g} degrees when there is none.", level="WARNING")
+
     def closedPrefsConfigUi(self, values_dict, user_cancelled):
         if not user_cancelled:
             self.debug = str(values_dict.get("showDebugInfo", "false")).lower() == "true"
@@ -756,12 +882,13 @@ class Plugin(indigo.PluginBase):
                 # Re-resolve coordinates (IndigoSecrets wins) and rebuild the request
                 # URL, so a changed key OR location takes effect now — not only after
                 # a restart (the URL bakes in key+lat+lon at construction time).
-                lat, lon = _resolve_location(values_dict, self.weather.lat, self.weather.lon)
+                lat, lon = _resolve_location(values_dict)
                 self.weather.set_credentials(owm_key, lat, lon)
                 self.weather.bypass         = values_dict.get("weatherBypass", False)
                 self.weather.bypass_temp    = _safe_float(values_dict.get("weatherBypassTemp", 6.0), 6.0)
                 ecowitt_raw                 = values_dict.get("ecowittDeviceId", "")
                 self.weather.ecowitt_dev_id = _safe_int(ecowitt_raw, None) if ecowitt_raw else None
+                self._warn_if_no_location(owm_key)
             if self.overheat:
                 self.overheat.pushover_user_key = (
                     _SECRETS_PUSHOVER_KEY or values_dict.get("pushoverUserKey", "")
@@ -771,9 +898,9 @@ class Plugin(indigo.PluginBase):
                 )
                 self.overheat.target_drop_holdoff_mins = self._overheat_holdoff_mins(values_dict)
                 run_interval = max(1, _safe_int(values_dict.get("runIntervalMins", 5), 5))
+                # The six hours and the all-clear's 30 minutes are measured by the
+                # clock (review 07-12-2026, finding 42), so only the interval changes.
                 self.overheat.run_interval_mins        = run_interval
-                self.overheat.critical_duration_cycles = (6 * 60) // run_interval
-                self.overheat.all_clear_cycles         = max(2, 30 // run_interval)
             heating_logic.set_override_minutes(self._override_minutes(values_dict))
             heating_logic.set_hand_hold_minutes(values_dict.get(
                 "handHoldMinutes", heating_logic.HAND_HOLD_DEFAULT_MINS))
@@ -865,6 +992,10 @@ class Plugin(indigo.PluginBase):
             # about every second once a cycle had been asked for, with a full traceback
             # each time.
             minutes = max(1, int(run_interval_secs // 60))
+            # Every room in this cycle is judged at this one moment: the overheat rules
+            # time themselves by it, not by how many cycles ran (review 07-12-2026,
+            # findings 5, 129 and 42).
+            self.store["cycle_started"] = now
             try:
                 self._run_guarded(
                     "Cycle", "heating cycle", self._run_heating_cycle,
@@ -1046,13 +1177,32 @@ class Plugin(indigo.PluginBase):
 
     def _safe_process_room(self, **kwargs):
         """Per-room isolation wrapper: one failing zone (missing device, bad sensor
-        read) must not abort the remaining zones or the save/flush tail of the cycle."""
-        room = kwargs.get("room_name", "?")
+        read) must not abort the remaining zones or the save/flush tail of the cycle.
+
+        A room's fault is logged once, with its traceback, and again only if it changes;
+        when the room works again that is said once too (review 07-12-2026, finding 22).
+        It used to log one line per room at every heating check, with no traceback,
+        calling a lasting fault 'this cycle'. The line says what the room is left with
+        meanwhile. StopThread is never caught: Indigo uses it to stop the plugin."""
+        room   = kwargs.get("room_name", "?")
+        store  = self.store if isinstance(getattr(self, "store", None), dict) else {}
+        faults = store.setdefault("room_faults", {})
         try:
             process_room_temperature(**kwargs)
         except Exception as e:
-            _log(f"[Cycle] Room '{room}' processing failed — skipped this cycle: {e}",
-                 level="ERROR")
+            stop = getattr(self, "StopThread", None)
+            if isinstance(stop, type) and isinstance(e, stop):
+                raise
+            key = f"{type(e).__name__}: {e}"
+            if faults.get(room) != key:
+                faults[room] = key
+                _log(f"[Cycle] {room} could not be checked ({key}), so it is skipped and "
+                     f"the other rooms carry on. {_room_fault_effect()} It is tried again "
+                     f"at every heating check, and this is not repeated unless the fault "
+                     f"changes.\n{traceback.format_exc()}", level="ERROR")
+            return
+        if faults.pop(room, None) is not None:
+            _log(f"[Cycle] {room} is being checked again: its fault has cleared.")
 
     def _process_all_rooms(self, hour, minute, temp_offset, outdoor_temp, run_interval,
                            force_hourly=False):
@@ -1071,6 +1221,10 @@ class Plugin(indigo.PluginBase):
         # A room's Cancel Timed Boost hold can end during the pass (a change made by hand,
         # Away, a boost or its time being up); saved once afterwards.
         holds_before = dict(self.store.get("cancel_boost_holds") or {})
+        # The moment this cycle started, which the overheat rules time themselves by.
+        started     = self.store.get("cycle_started")
+        cycle_epoch = (started if isinstance(started, (int, float))
+                       and not isinstance(started, bool) else time.time())
 
         common = dict(
             current_hour         = hour,
@@ -1096,6 +1250,7 @@ class Plugin(indigo.PluginBase):
             # Quiet by default: the hourly table still goes to the plugin's own
             # daily log, just not into the shared estate event log.
             event_log_dump       = self._event_log_dump_enabled(),
+            cycle_epoch          = cycle_epoch,
         )
 
         # 1. Bathroom
@@ -2288,6 +2443,14 @@ class Plugin(indigo.PluginBase):
         Cheap-out fast paths so the check is essentially free outside the
         morning window — _tick() runs this every POLL_SLEEP_SECS.
         """
+        # A morning saved as running is switched on or off here, once, at the first check
+        # after startup() has applied the floor settings: never from __init__ (review
+        # 07-12-2026, finding 24). An ended morning's floor is switched off whatever else
+        # holds, as the restore itself used to do.
+        restore = self.store.pop("en_suite_floor_restore", None)
+        if restore == "off":
+            self._en_suite_floor_off()
+
         # Summer shut-off in force (and not overridden) — never start the
         # morning floor-heat boost; the lockout owns the En Suite.
         if self._summer_lockout_active():
@@ -2342,11 +2505,22 @@ class Plugin(indigo.PluginBase):
             self._en_suite_floor_off("away")
             self._save_state()
 
+        window = heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID)[0]
+
+        # A morning still running when it was restored at start-up gets its floor heating
+        # back here, at the first check, with the window positively shut (finding 58).
+        # Away has already stopped the morning above, and from 10:00 it has ended.
+        if (restore == "on" and self.store["en_suite_morning_active"] and 6 <= hour < 10
+                and window == "shut"):
+            try:
+                heating_logic.floor_heat_on()
+            except Exception as e:
+                _log(f"[EnSuiteMorning] Floor heat on error: {e}", level="ERROR")
+
         # Early floor start (1.31.0): from the floor's start hour until 6am the floor
         # heating alone is on. Not while away, and only with the window positively shut
         # (review 07-12-2026, finding 58) - it starts on the first tick after the window
         # shuts or its sensor reports again.
-        window = heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID)[0]
         if (floor_start <= hour < 6
                 and not away
                 and not self.store.get("en_suite_floor_early")
@@ -2460,23 +2634,26 @@ class Plugin(indigo.PluginBase):
     def _restore_en_suite_morning(self, saved_active):
         """Bring back a morning schedule saved as running.
 
-        Still inside 06:00-09:59 (and no summer shut-off): carry on, and put the
-        floor heating back on. Otherwise the morning ended while the plugin was
-        stopped, so nothing was there at 10:00 to switch the floor heating off -
-        before 1.12.0 it then stayed on until 10:00 the next day. Switch it off now.
+        Still inside 06:00-09:59 (and no summer shut-off): carry on, and have the floor
+        heating put back on. Otherwise the morning ended while the plugin was stopped,
+        so nothing was there at 10:00 to switch the floor heating off - before 1.12.0 it
+        then stayed on until 10:00 the next day - so have it switched off.
+
+        Only the flags are set here: store["en_suite_floor_restore"] asks the first
+        morning check to switch the floor on or off. This runs from __init__, before
+        startup() has applied the floor settings, and the floor used to be sent the
+        default 14 degrees from here whatever its setting (review 07-12-2026, finding 24).
         """
         if not saved_active:
             return
         if 6 <= datetime.now().hour < 10 and not self._summer_lockout_active():
             self.store["en_suite_morning_active"] = True
+            self.store["en_suite_floor_restore"]  = "on"
             _log("[EnSuiteMorning] Restored from state — still within morning window")
-            try:
-                heating_logic.floor_heat_on()
-            except Exception as e:
-                _log(f"[EnSuiteMorning] Could not re-assert floor heat: {e}", level="WARNING")
             return
-        _log("[EnSuiteMorning] The morning schedule ended while the plugin was stopped")
-        self._en_suite_floor_off()
+        self.store["en_suite_floor_restore"] = "off"
+        _log("[EnSuiteMorning] The morning schedule ended while the plugin was stopped, so "
+             "its floor heating is switched off at the first morning check")
 
     def _note_en_suite_morning_cancelled(self, was_active):
         """Fire En Suite Morning Cancelled when the room's own rule ended the
@@ -2787,13 +2964,30 @@ class Plugin(indigo.PluginBase):
             _b("Room               Current   Schedule    New     Action")
             _b("=" * 80)
 
+    def _note_indoor_unit_problem(self, problem):
+        """Say once that the indoor Ecowitt reading is in a unit that cannot be read; a
+        problem that clears and comes back is said again."""
+        store = getattr(self, "store", None)
+        if not isinstance(store, dict) or store.get("indoor_unit_problem") == problem:
+            return
+        store["indoor_unit_problem"] = problem
+        if problem is not None:
+            _log(f"[Weather] The Ecowitt indoor sensor has {problem}, so its temperature is "
+                 f"left out of the hourly weather lines until it does.", level="WARNING")
+
     def _log_weather_section(self, _b, outdoor_temp, temp_offset):
         """Emit weather lines: Ecowitt (active) + OWM (reference) + Solcast + snow + offset."""
         # Active outdoor temperature source
         using_ecowitt = bool(
             self.weather and not self.weather.bypass and self.weather.ecowitt_dev_id
         )
-        if using_ecowitt and outdoor_temp is not None:
+        # Name the source that really gave the figure: with the Ecowitt reading refused
+        # (stale, offline, or in a unit that cannot be read) it came from OWM or the
+        # configured fallback, and the line must not call it an Ecowitt reading.
+        source = getattr(self.weather, "outdoor_source", None) if self.weather else None
+        if outdoor_temp is not None and source == "fallback":
+            _b(f"Fallback Temperature          {outdoor_temp:.1f}degC  (no Ecowitt or OWM reading)")
+        elif using_ecowitt and outdoor_temp is not None and source != "owm":
             _b(f"Ecowitt Temperature           {outdoor_temp:.1f}degC  (active source)")
         elif outdoor_temp is not None:
             _b(f"OWM Temperature               {outdoor_temp:.1f}degC  (active source)")
@@ -2824,7 +3018,15 @@ class Plugin(indigo.PluginBase):
                 if press is not None:
                     _b(f"Ecowitt Pressure              {press}{p_unit}")
                 if in_temp is not None and in_hum is not None:
-                    _b(f"Ecowitt Indoor                {in_temp}degC  /  {in_hum}% humidity")
+                    # The same unit rule as the outdoor reading (review 07-12-2026,
+                    # finding 2): Celsius shown exactly as written, Fahrenheit converted,
+                    # any other unit left out and said once.
+                    in_c, problem = ecowitt_celsius(in_dev.states)
+                    self._note_indoor_unit_problem(problem)
+                    if in_c is not None:
+                        shown = in_temp if unit_kind(in_dev.states.get("temperatureUnit")) == "C" \
+                            else f"{in_c:.1f}"
+                        _b(f"Ecowitt Indoor                {shown}degC  /  {in_hum}% humidity")
             except Exception as exc:
                 self.logger.debug(f"Ecowitt indoor sensor lookup failed (dev_id={indoor_id}): {exc}")
 
@@ -3025,9 +3227,53 @@ class Plugin(indigo.PluginBase):
         """
         Load persisted state on startup:
           - Setpoint cache (with one-time migration from Python Scripts dir)
-          - Timed boost + En Suite morning state (plugin_state.json)
+          - plugin_state.json: the timed boost, the summer force-on, the Cancel Timed
+            Boost holds, the En Suite morning and drying run, and the Heating page's two
+            records
+
+        This runs from __init__, so nothing in it may stop the plugin starting, and it
+        sends nothing to a device (review 07-12-2026, findings 23 to 25). A missing
+        plugin_state.json is a first start and is not mentioned. One that cannot be read
+        is kept beside it as plugin_state.json.unreadable, and the line names what it may
+        have held. Each part of the file is restored on its own, so one bad part does not
+        lose the rest. A morning restored here has its floor heating switched on or off
+        by the first morning check, after startup() has applied the floor settings.
         """
-        # --- Setpoint cache ---
+        try:
+            self._load_setpoint_cache_or_migrate()
+        except Exception as e:
+            self.store["last_setpoints"] = {}
+            self.store["last_messages"]  = {}
+            _log(f"[SetpointCache] The saved setpoint cache could not be loaded "
+                 f"({type(e).__name__}: {e}), so the plugin starts without it. Until each "
+                 f"room has been set again, a temperature changed by hand through Indigo or "
+                 f"the Home app may be taken for the plugin's own and put back at the next "
+                 f"heating check.", level="WARNING")
+
+        state_path = os.path.join(self.data_dir, "plugin_state.json")
+        st = self._read_plugin_state(state_path)
+        if st is None:
+            return
+        for what, restore in (
+                ("the Cancel Timed Boost holds",            self._restore_cancel_holds),
+                ("the time the Boost variable went to yes", self._restore_boost_started),
+                ("the timed boost",                         self._restore_timed_boost),
+                ("the summer force-on",                     self._restore_summer_force),
+                ("the En Suite morning",                    self._restore_morning_state),
+                ("the timetable check's last alert",        self._restore_timetable_alert),
+                ("the En Suite drying run",                 self._restore_drying_run),
+                ("the Heating page's records",              self._restore_page_records)):
+            try:
+                restore(st)
+            except Exception as e:
+                _log(f"[State] {what[0].upper()}{what[1:]} could not be restored from "
+                     f"plugin_state.json ({type(e).__name__}: {e}), so the plugin starts "
+                     f"without that part of its saved state. The other parts are restored "
+                     f"on their own.", level="WARNING")
+
+    def _load_setpoint_cache_or_migrate(self):
+        """Load setpoint_cache.json, first copying the one the Python Script kept before
+        this plugin, when there is no cache of the plugin's own."""
         cache_path = os.path.join(self.data_dir, "setpoint_cache.json")
         if not os.path.exists(cache_path) and os.path.exists(_OLD_SETPOINT_CACHE):
             try:
@@ -3035,106 +3281,150 @@ class Plugin(indigo.PluginBase):
                 _log("[EvoHomeControl] Migrated setpoint cache from Python Scripts dir")
             except Exception as e:
                 _log(f"[EvoHomeControl] Setpoint cache migration failed: {e}", level="WARNING")
-
         self._load_setpoint_cache(cache_path)
 
-        # --- Timed boost + En Suite morning (plugin_state.json) ---
-        state_path = os.path.join(self.data_dir, "plugin_state.json")
+    def _read_plugin_state(self, state_path):
+        """plugin_state.json as a dict, or None. No file is a first start and is not
+        mentioned. A file that cannot be read, or is not laid out as this plugin writes
+        it, is said once and kept (_plugin_state_unreadable): the next save writes over
+        it. Never raises."""
         try:
             with open(state_path, "r", encoding="utf-8") as f:
                 st = json.load(f)
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            self._plugin_state_unreadable(state_path, f"{type(e).__name__}: {e}")
+            return None
+        if not isinstance(st, dict):
+            self._plugin_state_unreadable(state_path, "its contents are not laid out as "
+                                          "this plugin writes them")
+            return None
+        return st
 
-            self.store["cancel_boost_holds"] = heating_logic.valid_cancel_holds(
-                st.get("cancel_boost_holds", {}))
-            # When Cancel Timed Boost was given; kept only while one of its holds is.
-            saved_since = st.get("cancel_boost_since")
-            if (self.store["cancel_boost_holds"] and isinstance(saved_since, (int, float))
-                    and not isinstance(saved_since, bool) and saved_since > 0):
-                self.store["cancel_boost_since"] = float(saved_since)
+    def _plugin_state_unreadable(self, state_path, why):
+        """Say once that plugin_state.json could not be read, keep a copy of it as
+        plugin_state.json.unreadable, and name what it may have held (review 07-12-2026,
+        finding 23). It used to be called a fresh start, and the bad file was written
+        over at the next save, so nothing was left to look at."""
+        kept = state_path + ".unreadable"
+        try:
+            shutil.copy2(state_path, kept)
+            where = f" A copy of it is kept as {os.path.basename(kept)}."
+        except OSError:
+            where = ""
+        _log(f"[State] The plugin's saved state could not be read ({why}), so the plugin "
+             f"starts without it.{where} It may have held a timed boost, a summer force-on, "
+             f"the Cancel Timed Boost holds, or an En Suite morning or drying run, so start "
+             f"again any of those that should still be running.", level="WARNING")
 
-            # When the Boost variable went to yes (1.32.0); dropped at the first read
-            # of the variable if it is no longer yes.
-            saved_boost = st.get("boost_started")
-            if (isinstance(saved_boost, (int, float)) and not isinstance(saved_boost, bool)
-                    and saved_boost > 0):
-                self.store["boost_started"] = float(saved_boost)
+    def _restore_cancel_holds(self, st):
+        """The rooms Cancel Timed Boost holds at 12, and when it was given. The time is
+        kept only while one of its holds is."""
+        self.store["cancel_boost_holds"] = heating_logic.valid_cancel_holds(
+            st.get("cancel_boost_holds", {}))
+        saved_since = st.get("cancel_boost_since")
+        if (self.store["cancel_boost_holds"] and isinstance(saved_since, (int, float))
+                and not isinstance(saved_since, bool) and saved_since > 0):
+            self.store["cancel_boost_since"] = float(saved_since)
 
-            # Restore timed boost only if expiry is still in the future
-            expiry_str = st.get("timed_boost_expiry")
-            if expiry_str:
-                try:
-                    expiry = _as_aware(datetime.fromisoformat(expiry_str))
-                    if expiry > _now_aware():
-                        self.store["timed_boost_active"] = True
-                        self.store["timed_boost_expiry"] = expiry
-                        self.store["timed_boost_hours"]  = st.get("timed_boost_hours", 1)
-                        self.store["timed_boost_started"] = _boost_started(
-                            st.get("timed_boost_started"), expiry,
-                            self.store["timed_boost_hours"])
-                        _log(f"[TimedBoost] Restored from state — expires {_local_clock(expiry)}")
-                except (ValueError, TypeError):
-                    # Malformed/legacy value, or a tz-aware string compared to a
-                    # naive now() — ignore the stale boost rather than crash startup.
-                    pass
+    def _restore_boost_started(self, st):
+        """When the Boost variable went to yes (1.32.0); dropped at the first read of the
+        variable if it is no longer yes."""
+        saved_boost = st.get("boost_started")
+        if (isinstance(saved_boost, (int, float)) and not isinstance(saved_boost, bool)
+                and saved_boost > 0):
+            self.store["boost_started"] = float(saved_boost)
 
-            # Restore summer 24h force-on only if expiry is still in the future
-            force_expiry_str = st.get("summer_force_expiry")
-            if force_expiry_str:
-                try:
-                    fexp = _as_aware(datetime.fromisoformat(force_expiry_str))
-                    if fexp > _now_aware():
-                        self.store["summer_force_active"] = True
-                        self.store["summer_force_expiry"] = fexp
-                        _log(f"[Summer] Force-on restored from state — "
-                             f"reverts {_local_clock(fexp, '%a %d %b %H:%M')}")
-                except (ValueError, TypeError):
-                    pass
+    def _restore_timed_boost(self, st):
+        """A timed boost, only if its expiry is still in the future."""
+        expiry_str = st.get("timed_boost_expiry")
+        if not expiry_str:
+            return
+        try:
+            expiry = _as_aware(datetime.fromisoformat(expiry_str))
+        except (ValueError, TypeError):
+            # Malformed/legacy value - ignore the stale boost rather than crash startup.
+            return
+        if expiry > _now_aware():
+            self.store["timed_boost_active"]  = True
+            self.store["timed_boost_expiry"]  = expiry
+            self.store["timed_boost_hours"]   = st.get("timed_boost_hours", 1)
+            self.store["timed_boost_started"] = _boost_started(
+                st.get("timed_boost_started"), expiry, self.store["timed_boost_hours"])
+            _log(f"[TimedBoost] Restored from state — expires {_local_clock(expiry)}")
 
-            # En Suite morning: carried on if still within 06:00-09:59, otherwise
-            # the floor heating it switched on is switched off.
-            self._restore_en_suite_morning(st.get("en_suite_morning_active"))
-            # An early floor start is carried over as saved; the 30-second morning
-            # check then keeps it, hands it to the morning or switches it off.
-            self.store["en_suite_floor_early"] = bool(st.get("en_suite_floor_early"))
+    def _restore_summer_force(self, st):
+        """The summer 24-hour force-on, only if its expiry is still in the future."""
+        force_expiry_str = st.get("summer_force_expiry")
+        if not force_expiry_str:
+            return
+        try:
+            fexp = _as_aware(datetime.fromisoformat(force_expiry_str))
+        except (ValueError, TypeError):
+            return
+        if fexp > _now_aware():
+            self.store["summer_force_active"] = True
+            self.store["summer_force_expiry"] = fexp
+            _log(f"[Summer] Force-on restored from state — "
+                 f"reverts {_local_clock(fexp, '%a %d %b %H:%M')}")
 
-            self.store["en_suite_morning_cancelled_date"] = st.get("en_suite_morning_cancelled_date")
-            self.store["timetable_alert_key"] = st.get("timetable_alert_key", "") or ""
+    def _restore_morning_state(self, st):
+        """The En Suite morning: carried on if still within 06:00-09:59, otherwise marked
+        for its floor heating to be switched off at the first morning check. An early
+        floor start is carried over as saved; the 30-second morning check then keeps it,
+        hands it to the morning or switches it off."""
+        self._restore_en_suite_morning(st.get("en_suite_morning_active"))
+        self.store["en_suite_floor_early"]            = bool(st.get("en_suite_floor_early"))
+        self.store["en_suite_morning_cancelled_date"] = st.get("en_suite_morning_cancelled_date")
 
-            # Restore the drying run only if it is still legitimately live. A run
-            # restored outside its hours would hold the radiator warm with nothing
-            # left to end it until the next midnight. A stored MANUAL test run is
-            # judged on its own expiry, never on the clock window it ignores.
-            self.store["en_suite_drying_cancelled_date"] = st.get("en_suite_drying_cancelled_date")
-            # The two once-a-day notices: without these a restart repeats the line.
-            self.store["en_suite_drying_warm_date"]       = st.get("en_suite_drying_warm_date")
-            self.store["en_suite_drying_no_outdoor_date"] = st.get("en_suite_drying_no_outdoor_date")
-            if st.get("en_suite_drying_active"):
-                manual_raw = st.get("en_suite_drying_manual_expiry")
+    def _restore_timetable_alert(self, st):
+        """The timetable check's last alert, so a restart does not repeat it."""
+        self.store["timetable_alert_key"] = st.get("timetable_alert_key", "") or ""
+
+    def _restore_drying_run(self, st):
+        """The En Suite drying run, only if it is still legitimately live. A run restored
+        outside its hours would hold the radiator warm with nothing left to end it until
+        the next midnight. A stored MANUAL test run is judged on its own expiry, never on
+        the clock window it ignores."""
+        self.store["en_suite_drying_cancelled_date"] = st.get("en_suite_drying_cancelled_date")
+        # The two once-a-day notices: without these a restart repeats the line.
+        self.store["en_suite_drying_warm_date"]       = st.get("en_suite_drying_warm_date")
+        self.store["en_suite_drying_no_outdoor_date"] = st.get("en_suite_drying_no_outdoor_date")
+        if not st.get("en_suite_drying_active"):
+            return
+        manual_raw = st.get("en_suite_drying_manual_expiry")
+        manual_exp = None
+        if manual_raw:
+            try:
+                manual_exp = _as_aware(datetime.fromisoformat(manual_raw))
+            except (ValueError, TypeError):
                 manual_exp = None
-                if manual_raw:
-                    try:
-                        manual_exp = _as_aware(datetime.fromisoformat(manual_raw))
-                    except (ValueError, TypeError):
-                        manual_exp = None
-                if manual_raw:
-                    still_live = manual_exp is not None and manual_exp > _now_aware()
-                else:
-                    d_start, d_end = self._en_suite_drying_window()
-                    still_live = self._hour_in_window(datetime.now().hour, d_start, d_end)
-                if self._en_suite_drying_enabled() and still_live:
-                    self.store["en_suite_drying_active"]         = True
-                    self.store["en_suite_drying_started"]        = st.get("en_suite_drying_started")
-                    self.store["en_suite_drying_start_humidity"] = st.get("en_suite_drying_start_humidity")
-                    self.store["en_suite_drying_manual_expiry"]  = manual_exp
-                    _log("[EnSuiteDrying] Restored from state — the run is still live")
-                else:
-                    _log("[EnSuiteDrying] The stored run was no longer live — not restored")
+        if manual_raw:
+            still_live = manual_exp is not None and manual_exp > _now_aware()
+        else:
+            d_start, d_end = self._en_suite_drying_window()
+            still_live = self._hour_in_window(datetime.now().hour, d_start, d_end)
+        if self._en_suite_drying_enabled() and still_live:
+            self.store["en_suite_drying_active"]         = True
+            self.store["en_suite_drying_started"]        = st.get("en_suite_drying_started")
+            self.store["en_suite_drying_start_humidity"] = st.get("en_suite_drying_start_humidity")
+            self.store["en_suite_drying_manual_expiry"]  = manual_exp
+            _log("[EnSuiteDrying] Restored from state — the run is still live")
+        else:
+            _log("[EnSuiteDrying] The stored run was no longer live — not restored")
 
-        except (OSError, ValueError, TypeError, AttributeError) as e:
-            # Missing/corrupt/legacy plugin_state.json must never crash __init__ —
-            # a malformed file just means a fresh start for the persisted flags.
-            _log(f"[State] Could not restore plugin_state.json ({type(e).__name__}) — fresh start",
-                 level="WARNING")
+    def _restore_page_records(self, st):
+        """The two records the Heating page reads from plugin_state.json: the rooms held
+        by hand, and the timed boost's result. Reloaded so the first tick's
+        _record_hand_holds and heating check's _record_boost_outcome see what the file
+        holds, and clear an entry that ended while the plugin was stopped (review
+        07-12-2026, finding 25). Before, a permanent hand hold that ended while stopped
+        stayed on the Heating page until some unrelated save. A record that is not laid
+        out right starts empty."""
+        for key in ("hand_holds", "timed_boost_outcome"):
+            value = st.get(key)
+            self.store[key] = dict(value) if isinstance(value, dict) else {}
 
     def _load_setpoint_cache(self, cache_path):
         """Load the setpoint cache: what each room was last set to, and what this plugin
@@ -3160,16 +3450,44 @@ class Plugin(indigo.PluginBase):
                 self._setpoint_cache_unreadable(cache_path, "its contents are not laid out "
                                                 "as this plugin writes them")
                 return
-            self.store["last_setpoints"] = setpoints
-            self.store["last_messages"]  = messages
             heating_logic.restore_sent(raw.get("sent", {}))
         elif isinstance(raw, dict):
             # The layout before 1.19.0: {room: temperature} and nothing else.
-            self.store["last_setpoints"] = raw
-            self.store["last_messages"]  = {}
+            setpoints, messages = raw, {}
         else:
             self._setpoint_cache_unreadable(cache_path, "its contents are not laid out as "
                                             "this plugin writes them")
+            return
+        # Only entries that are numbers are kept (review 07-12-2026, finding 26): a setpoint
+        # that was not one made its room log an error at every heating check, and it was
+        # saved back each time.
+        dropped = set()
+        clean_setpoints, clean_messages = {}, {}
+        for room, value in setpoints.items():
+            number = _cached_setpoint(value)
+            if number is None:
+                dropped.add(str(room))
+            else:
+                clean_setpoints[room] = number
+        for room, value in messages.items():
+            number = _cached_message(value)
+            if number is None:
+                dropped.add(str(room))
+            else:
+                clean_messages[room] = number
+        self.store["last_setpoints"] = clean_setpoints
+        self.store["last_messages"]  = clean_messages
+        if dropped:
+            names = _and_join(sorted(dropped))
+            if len(dropped) == 1:
+                said = (f"The saved setpoint cache's entry for {names} is not a number, so "
+                        f"it was left out. That room starts afresh at the next heating "
+                        f"check, as on a first start.")
+            else:
+                said = (f"The saved setpoint cache's entries for {names} are not numbers, "
+                        f"so they were left out. Those rooms start afresh at the next "
+                        f"heating check, as on a first start.")
+            _log(f"[SetpointCache] {said}", level="WARNING")
 
     def _setpoint_cache_unreadable(self, cache_path, why):
         kept = cache_path + ".unreadable"

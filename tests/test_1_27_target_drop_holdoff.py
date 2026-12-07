@@ -7,6 +7,7 @@
 # Date:        10-11-2026
 # Version:     1.0
 
+import json
 import os
 import re
 import sys
@@ -55,14 +56,17 @@ class _Base(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def _cycle(self, temp, target, minutes=5, passive=False, reduced=12.0, outdoor=5.0,
-               off_cycles=None):
-        """One heating cycle `minutes` after the last, the way heating_logic calls it."""
+               held_minutes=None):
+        """One heating cycle `minutes` after the last, the way heating_logic calls it.
+        held_minutes: how long the heating has had the radiator turned down, by the
+        clock; 0 means its hold has just started again (none running)."""
         self.now += minutes * 60
         over = temp - target
         hot = over > 0.5
-        if off_cycles is not None:
+        if held_minutes is not None:
             self.mon.initialize_room(ROOM)
-            self.mon.history[ROOM]["off_since_cycle"] = off_cycles
+            self.mon.history[ROOM]["off_since"] = (self.now - held_minutes * 60
+                                                   if held_minutes else None)
         self.mon.update_room(ROOM, hot, over if hot else 0.0, temp, target, outdoor,
                              is_passive=passive, reduced_temp=reduced if hot else None)
 
@@ -134,32 +138,35 @@ class TestHoldOffAfterAStepDown(_Base):
     def test_held_time_does_not_count_towards_too_warm_for_six_hours(self):
         """4.5 over is only an alert after six hours of it. 90 held minutes are not it.
         The room is above its earlier 17 (so it is not just cooling) but by under four
-        degrees, so the wait holds it."""
-        six_hours = self.mon.critical_duration_cycles
-        self._cycle(19.5, 17.0)
-        self._cycle(19.5, 15.0)                   # the step down, cycle 1 of the hold
-        for _ in range(six_hours - 1):            # six hours since the drop in all
+        degrees, so the wait holds it. Since 07-12-2026 the six hours are clock time
+        from the end of the wait."""
+        self._cycle(19.5, 17.0)                   # 8:05pm
+        self._cycle(19.5, 15.0)                   # 8:10pm, the step down: held to 9:40pm
+        for _ in range(72):                       # six hours since the drop in all
             self._cycle(19.5, 15.0)
         self.assertEqual(self.sent, [])
-        for _ in range(18):                       # the 90 minutes that were held
+        for _ in range(17):                       # the 90 minutes that were held, less 5
             self._cycle(19.5, 15.0)
+        self.assertEqual(self.sent, [])
+        self._cycle(19.5, 15.0)                   # 3:40am: six hours from 9:40pm
         self.assertEqual(len(self.sent), 1)
         self.assertIn("too warm for about 6 hours", self.sent[0][1])
 
     def test_hours_too_warm_before_the_step_down_still_count(self):
-        """Paused, not cleared: 5 hours at 4.5 over, a step down, then one more hour."""
-        for _ in range(60):
+        """Paused, not cleared: just under 5 hours at 4.5 over, a step down, then the
+        rest of the six hours once the wait is over."""
+        for _ in range(60):                       # 8:05pm to 1am
             self._cycle(21.5, 17.0)
         self.assertEqual(self.sent, [])
         for _ in range(18):                       # 17 -> 15, and 90 held minutes
             self._cycle(20.5, 15.0)               # 3.5 over the earlier 17: held
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.mon.history[ROOM]["judged_cycles"], 60)
+        self.assertEqual(self.mon.history[ROOM]["judged_secs"], 59 * 5 * 60)
         self.mon.critical_overheat_temp = 99.0    # leave only the six-hour rule
-        for _ in range(11):
+        for _ in range(13):                       # 2:35am to 3:35am
             self._cycle(20.5, 15.0)
         self.assertEqual(self.sent, [])
-        self._cycle(20.5, 15.0)
+        self._cycle(20.5, 15.0)                   # 3:40am: 295 + 65 minutes judged
         self.assertEqual(len(self.sent), 1)
         self.assertIn("too warm for about 6 hours", self.sent[0][1])
 
@@ -182,12 +189,12 @@ class TestHoldOffAfterAStepDown(_Base):
 
     def test_a_room_well_over_its_earlier_target_keeps_counting_through_the_wait(self):
         """4.5 over the earlier 17 as well as the new 15: the six-hour count runs on."""
-        for _ in range(60):
+        for _ in range(60):                       # 8:05pm to 1am
             self._cycle(21.5, 17.0)
-        for _ in range(11):
+        for _ in range(12):
             self._cycle(21.5, 15.0)
         self.assertEqual(self.sent, [])
-        self._cycle(21.5, 15.0)                   # six hours in all, one into the wait
+        self._cycle(21.5, 15.0)                   # 2:05am: six hours from the first reading
         self.assertEqual(len(self.sent), 1)
         self.assertIn("too warm for about 6 hours", self.sent[0][1])
         self.assertIn("but the room is warmer than that earlier setting too.",
@@ -226,8 +233,8 @@ class TestHoldOffAfterAStepDown(_Base):
         while self.now + 300 < dropped + om.TARGET_DROP_COOLING_SECS:
             self._cycle(19.5, 15.0)
         self.assertEqual(self.sent, [])
-        self.assertGreater(self.mon.history[ROOM]["judged_cycles"],
-                           self.mon.critical_duration_cycles)
+        self.assertGreater(self.mon.history[ROOM]["judged_secs"],
+                           self.mon.critical_duration_secs)
         self._cycle(19.5, 15.0)                   # half a day after the drop
         self.assertEqual(len(self.sent), 1)
         self.assertIn("Its target came down from 21 to 15 degrees at 8:10pm yesterday, "
@@ -237,8 +244,11 @@ class TestHoldOffAfterAStepDown(_Base):
     def test_the_six_hour_rule_still_speaks_for_a_room_above_its_earlier_target(self):
         self._cycle(17.0, 17.0)
         self._cycle(19.5, 15.0)
-        for _ in range(18 + self.mon.critical_duration_cycles - 1):
+        wait_ends = self.mon.history[ROOM]["target_dropped_at"] + 90 * 60
+        while self.now < wait_ends + 6 * 3600 - 5 * 60:
             self._cycle(19.5, 15.0)
+        self.assertEqual(self.sent, [])
+        self._cycle(19.5, 15.0)                   # six hours from the end of the wait
         self.assertEqual(len(self.sent), 1)
 
     def test_the_worst_figure_leaves_out_the_hold_off(self):
@@ -254,15 +264,24 @@ class TestHoldOffAfterAStepDown(_Base):
         self.assertEqual(len(self.sent), 1)
 
     def test_a_saved_history_without_the_new_keys_still_works(self):
-        """A file written by 1.26.0 has none of the 1.27.0 keys."""
-        self.mon.history[ROOM] = {
-            "consecutive_cycles": self.mon.critical_duration_cycles, "max_overheat": 4.5,
-            "alert_sent": False, "alert_type": None, "alert_timestamp": None,
-            "last_update": None, "stable_cycles": 0, "all_clear_sent": True,
-            "off_since_cycle": 70, "temp_history": [], "is_coasting": False,
-            "target_temp": 15.0,
-        }
+        """A file written by 1.26.0 has none of the 1.27.0 keys, and counts heating
+        checks where the clock is now used (07-12-2026). It loads, and the count it held
+        starts again from the restart: six hours of it from then, not at once."""
+        with open(self.mon.history_file, "w", encoding="utf-8") as fh:
+            json.dump({ROOM: {
+                "consecutive_cycles": 72, "max_overheat": 4.5,
+                "alert_sent": False, "alert_type": None, "alert_timestamp": None,
+                "last_update": None, "stable_cycles": 0, "all_clear_sent": True,
+                "off_since_cycle": 70, "temp_history": [19.5, 19.5], "is_coasting": False,
+                "target_temp": 15.0,
+            }}, fh)
+        os.utime(self.mon.history_file, (self.now - 60, self.now - 60))
+        self.mon.history = self.mon.load_history()
+        restarted = self.now
         self._cycle(19.5, 15.0, passive=True)
+        self.assertEqual(self.sent, [])
+        while self.now < restarted + 6 * 3600:
+            self._cycle(19.5, 15.0, passive=True)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("too warm for about 6 hours", self.sent[0][1])
 
@@ -285,10 +304,10 @@ class TestTheSwitchOffIsKept(_Base):
 
     def test_the_cooling_log_line_waits_for_the_hold_off_too(self):
         self._evening_set_back()
-        self.assertEqual([m for m in self.logged if "no alert sent" in m], [])
+        self.assertEqual([m for m in self.logged if "no alert is sent" in m], [])
         for _ in range(18):
             self._cycle(21.0, 15.0)
-        self.assertEqual(len([m for m in self.logged if "no alert sent" in m]), 1)
+        self.assertEqual(len([m for m in self.logged if "no alert is sent" in m]), 1)
 
 
 class TestWordingIsTrueWhenSent(_Base):
@@ -299,22 +318,22 @@ class TestWordingIsTrueWhenSent(_Base):
         return self.sent[0]
 
     def test_for_a_while_is_gone(self):
-        _title, message, _p = self._alert(passive=True, off_cycles=3)
+        _title, message, _p = self._alert(passive=True, held_minutes=15)
         self.assertNotIn("for a while", message)
 
     def test_a_radiator_only_just_turned_down_is_said_so(self):
-        _title, message, _p = self._alert(off_cycles=1)
+        _title, message, _p = self._alert(held_minutes=5)
         self.assertIn("has just turned its radiator down to 12 degrees.", message)
 
     def test_how_long_it_has_been_turned_down_is_the_real_figure(self):
-        _title, message, _p = self._alert(passive=True, off_cycles=9)
+        _title, message, _p = self._alert(passive=True, held_minutes=45)
         self.assertIn("has had its radiator turned down for about 45 minutes, now to "
                       "12 degrees, and the room is still too warm.", message)
 
     def test_a_recent_step_down_is_named_with_its_time(self):
         self._evening_set_back()                  # drop seen at 8:10pm
         for _ in range(18):
-            self._cycle(21.0, 15.0, off_cycles=19)
+            self._cycle(21.0, 15.0, held_minutes=95)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("Its target came down from 21 to 15 degrees at 8:10pm, so some of "
                       "this is the room cooling from its earlier setting.", self.sent[0][1])
@@ -330,9 +349,9 @@ class TestWordingIsTrueWhenSent(_Base):
         self.assertNotIn("cooling from its earlier setting", self.sent[0][1])
 
     def test_just_is_not_said_of_a_room_judged_too_warm_for_hours(self):
-        """The heating's own count starts again when a coast ends."""
-        for _ in range(self.mon.critical_duration_cycles):
-            self._cycle(19.5, 15.0, off_cycles=0)
+        """The heating's own hold starts again when a coast ends."""
+        for _ in range(6 * 12 + 1):               # six hours of readings, five minutes apart
+            self._cycle(19.5, 15.0, held_minutes=0)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("The heating has turned its radiator down to 12 degrees.",
                       self.sent[0][1])
@@ -354,7 +373,7 @@ class TestWordingIsTrueWhenSent(_Base):
     def test_plain_ascii_sentences(self):
         self._evening_set_back()
         for _ in range(18):
-            self._cycle(21.25, 15.0, passive=True, off_cycles=19, outdoor=-1.0)
+            self._cycle(21.25, 15.0, passive=True, held_minutes=95, outdoor=-1.0)
         title, message, _p = self.sent[0]
         for text in (title, message):
             self.assertTrue(text.isascii(), text)

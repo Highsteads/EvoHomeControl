@@ -69,10 +69,12 @@ class TestATimedBoostHoldsItsTemperature(_Base):
         self.assertEqual(self._run(self._zone(23.4)), (22.0, 12))
 
     def test_a_passive_warmth_hold_from_before_does_not_carry_in(self):
-        history = {"Dining Room": {"off_since_cycle": 6, "is_coasting": True,
-                                   "consecutive_cycles": 6, "temp_history": [22.5, 22.6]}}
+        held = 1_765_000_000.0                    # the hold's start, by the clock
+        history = {"Dining Room": {"off_since": held, "is_coasting": True,
+                                   "consecutive_cycles": 6,
+                                   "temp_history": [[held - 300, 22.5], [held, 22.6]]}}
         self.assertEqual(self._run(self._zone(22.6), monitor=_monitor(history)), (22.0, 12))
-        self.assertEqual(history["Dining Room"]["off_since_cycle"], 0)
+        self.assertIsNone(history["Dining Room"]["off_since"])
         self.assertFalse(history["Dining Room"]["is_coasting"])
 
     def test_a_mild_day_outside_does_not_cancel_it(self):

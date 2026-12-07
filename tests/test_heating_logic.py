@@ -85,12 +85,18 @@ class FakeMonitor:
                 "alert_sent":          False,
                 "alert_type":          None,
                 "alert_timestamp":     None,
-                "stable_cycles":       0,
+                "stable_since":        None,
                 "all_clear_sent":      True,
-                "off_since_cycle":     0,
+                "off_since":           None,
                 "temp_history":        [],
                 "is_coasting":         False,
+                "gentle_active":       False,
+                "gentle_over_since":   None,
             }
+
+
+# A fixed moment for the overheat checks, which time themselves by the clock.
+NOW = 1_765_000_000.0
 
 
 # ===========================================================================
@@ -109,11 +115,11 @@ class TestCheckOverheating(unittest.TestCase):
 
     def test_above_threshold_first_detection(self):
         """Room well above target (no history) → fires Tier 2 else-branch."""
-        is_oh, adj, amt = hl.check_overheating(18.8, 16.0, "Bathroom", self.mon)
+        is_oh, adj, amt = hl.check_overheating(18.8, 16.0, "Bathroom", self.mon, now=NOW)
         self.assertTrue(is_oh)
         self.assertEqual(adj, 12.0)               # max(12.0, 16-6) = 12.0
         self.assertAlmostEqual(amt, 2.8)
-        self.assertEqual(self.mon.history["Bathroom"]["off_since_cycle"], 1)
+        self.assertEqual(self.mon.history["Bathroom"]["off_since"], NOW)
 
     def test_excluded_room_uses_simple_threshold(self):
         """Bedroom 3 is excluded — uses stateless threshold-only path."""
@@ -134,35 +140,35 @@ class TestCheckOverheating(unittest.TestCase):
         rd = self.mon.history["Bathroom"]
         rd["is_coasting"]         = True
         rd["consecutive_cycles"]  = 5
-        rd["off_since_cycle"]     = 5
-        rd["temp_history"]        = [18.5, 18.5, 18.5]   # rate = 0
-        is_oh, adj, amt = hl.check_overheating(18.5, 16.0, "Bathroom", self.mon)
+        rd["off_since"]           = NOW - 25 * 60
+        rd["temp_history"]        = [[NOW - 600, 18.5], [NOW - 300, 18.5]]   # rate = 0
+        is_oh, adj, amt = hl.check_overheating(18.5, 16.0, "Bathroom", self.mon, now=NOW)
         self.assertTrue(is_oh, "Should still be overheating: 18.5 > 16.0+0.25")
         self.assertEqual(adj, 12.0)
 
-    def _coasting(self, off_cycles, temp):
+    def _coasting(self, held_minutes, temp):
         self.mon.initialize_room("Bathroom")
         rd = self.mon.history["Bathroom"]
         rd["is_coasting"]         = True
         rd["consecutive_cycles"]  = 5
-        rd["off_since_cycle"]     = off_cycles
-        rd["temp_history"]        = [temp, temp, temp]     # rate 0: the rise has stopped
-        return hl.check_overheating(temp, 16.0, "Bathroom", self.mon)
+        rd["off_since"]           = NOW - held_minutes * 60
+        # rate 0: the rise has stopped
+        rd["temp_history"]        = [[NOW - 600, temp], [NOW - 300, temp]]
+        return hl.check_overheating(temp, 16.0, "Bathroom", self.mon, now=NOW)
 
     def test_coast_complete_releases_after_the_minimum_off_time(self):
         """Back near target and closed for the 45 minutes: release."""
-        minimum = hl.OVERHEAT_MIN_OFF_MINUTES // 5
-        is_oh, _, _ = self._coasting(minimum, 16.1)
+        is_oh, _, _ = self._coasting(hl.OVERHEAT_MIN_OFF_MINUTES, 16.1)
         self.assertFalse(is_oh)
 
     def test_coast_complete_stays_closed_before_the_minimum_off_time(self):
         """1.25.0, review finding 6: it used to reopen after a single five-minute cycle."""
-        is_oh, adjusted, _ = self._coasting(1, 15.6)
+        is_oh, adjusted, _ = self._coasting(5, 15.6)
         self.assertTrue(is_oh)
-        self.assertEqual(self.mon.history["Bathroom"]["off_since_cycle"], 2)
+        self.assertEqual(self.mon.history["Bathroom"]["off_since"], NOW - 5 * 60)
 
     def test_coast_complete_releases_at_once_when_well_below_target(self):
-        is_oh, _, _ = self._coasting(1, 16.0 - hl.OVERHEAT_SANITY_FLOOR - 0.1)
+        is_oh, _, _ = self._coasting(5, 16.0 - hl.OVERHEAT_SANITY_FLOOR - 0.1)
         self.assertFalse(is_oh)
 
     def test_an_overheat_closure_honours_the_minimum_off_time(self):
@@ -171,12 +177,12 @@ class TestCheckOverheating(unittest.TestCase):
         self.mon.initialize_room("Bathroom")
         rd = self.mon.history["Bathroom"]
         rd["consecutive_cycles"] = 3
-        rd["off_since_cycle"]    = 1
-        rd["temp_history"]       = [15.6, 15.6, 15.6]
-        is_oh, _, _ = hl.check_overheating(15.6, 16.0, "Bathroom", self.mon)
+        rd["off_since"]          = NOW - 5 * 60
+        rd["temp_history"]       = [[NOW - 600, 15.6], [NOW - 300, 15.6]]
+        is_oh, _, _ = hl.check_overheating(15.6, 16.0, "Bathroom", self.mon, now=NOW)
         self.assertTrue(is_oh)
-        rd["off_since_cycle"] = hl.OVERHEAT_MIN_OFF_MINUTES // 5
-        is_oh, _, _ = hl.check_overheating(15.6, 16.0, "Bathroom", self.mon)
+        later = NOW - 5 * 60 + hl.OVERHEAT_MIN_OFF_MINUTES * 60
+        is_oh, _, _ = hl.check_overheating(15.6, 16.0, "Bathroom", self.mon, now=later)
         self.assertFalse(is_oh)
 
 
@@ -295,7 +301,8 @@ class TestLogLevelTranslation(unittest.TestCase):
 # ===========================================================================
 class TestOverheatIntervalClamp(unittest.TestCase):
     """v1.7.0: OverheatMonitor.__init__ must coerce/clamp run_interval_mins so a
-    blank or zero interval cannot ZeroDivision the derived cycle counters."""
+    blank or zero interval cannot break it. Since 07-12-2026 the six hours and the
+    all-clear's 30 minutes are clock times, the same whatever the interval."""
 # ===========================================================================
 
     def _make(self, interval):
@@ -306,7 +313,7 @@ class TestOverheatIntervalClamp(unittest.TestCase):
     def test_zero_interval_does_not_crash(self):
         m = self._make(0)
         self.assertEqual(m.run_interval_mins, 5)
-        self.assertGreater(m.critical_duration_cycles, 0)
+        self.assertEqual(m.critical_duration_secs, 6 * 3600)
 
     def test_blank_interval_does_not_crash(self):
         m = self._make("")
@@ -315,7 +322,8 @@ class TestOverheatIntervalClamp(unittest.TestCase):
     def test_string_numeric_interval(self):
         m = self._make("10")
         self.assertEqual(m.run_interval_mins, 10)
-        self.assertEqual(m.critical_duration_cycles, (6 * 60) // 10)
+        self.assertEqual(m.critical_duration_secs, 6 * 3600)
+        self.assertEqual(m.all_clear_secs, 30 * 60)
 
 
 # ===========================================================================
@@ -415,9 +423,9 @@ class TestOverheatResetAllTracking(unittest.TestCase):
         import overheat_monitor as om
         m = om.OverheatMonitor(_scratch("_evo_oh_reset.json"), run_interval_mins=5)
         m.history["Bathroom"] = {
-            "consecutive_cycles": 8, "stable_cycles": 1, "alert_sent": True,
+            "consecutive_cycles": 8, "stable_since": NOW, "alert_sent": True,
             "all_clear_sent": False, "alert_type": "CRITICAL_IMMEDIATE",
-            "off_since_cycle": 4, "is_coasting": True,
+            "off_since": NOW, "is_coasting": True,
         }
         m.reset_all_tracking()
         # 1.12.0: the room is dropped outright (temperature history and peak

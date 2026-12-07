@@ -25,7 +25,7 @@ The device list shows its **Active Mode**. Its icon turns to the tripped colour 
 | **Timed Boost Expiry** | The time a running timed boost ends, such as **18:30**. Empty otherwise. |
 | **En Suite Morning Active** | **True** while the En Suite morning schedule is running. |
 | **Summer Shut-off Status** | A sentence saying whether the summer shut-off is on and when heating returns, how long a 24-hour override has left, or that the heating is in season. |
-| **Rooms Overheating** | The rooms whose radiators are turned down because they are too warm, or **None**. |
+| **Rooms Overheating** | The rooms above their target whose radiators are turned down, or **None**. A room turned down early while it is still warming is not listed. |
 | **Last Cycle** and **Last Update** | The date and time of the last heating check. |
 
 During the summer shut-off the away, both out and boost states keep the values they had when the shut-off began, because the plugin does not read the mode variables until it ends.

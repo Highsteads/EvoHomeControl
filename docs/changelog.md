@@ -7,6 +7,23 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.4 - 7 December 2026
+
+Heating deep review, batch A2: the weather, the setting path, the clock change, the overheat rules and what survives a restart.
+
+- Ecowitt temperatures are read in the unit the Ecowitt plugin is set to, and a reading in no unit or an unknown one is not used.
+- With no usable location, OpenWeatherMap is not asked and the plugin says why. The settings dialog refuses half a location or 0,0.
+- A timed setting that fails is tried again at the next check, instead of every room going to a permanent setting for 15 minutes.
+- "Reaching Evohome again" is said only when the controller reports the timed setting itself, and "reaching RAMSES ESP again" only after a reply that was read and accepted. RAMSES ESP switched on but not running counts as a refusal.
+- On the October clock-change night each room is renewed about once an hour, not at every check.
+- The gentle overheat rule acts 30 minutes after the first reading over its line (it was 25), and every overheat wait is timed by the clock. After the update a room part-way through an overheat wait starts that wait again.
+- A room below its target is no longer called or listed as overheating, and an overheat cut never turns a room up.
+- A turned-down room six degrees or more over its target is logged as a warning that names the valve.
+- A room that keeps failing is logged once with the detail needed to find the fault, and again when it recovers.
+- A first start says nothing about saved state, and a damaged state file is kept as plugin_state.json.unreadable.
+- A restart during the En Suite morning sends the floor its configured temperature, not 14.
+- Hand holds and boost results that ended while the plugin was stopped leave the Heating page at the first check.
+
 ## 1.35.3 - 7 December 2026
 
 Fixes from the heating deep review of 7 December 2026 (batch A1, 30 findings).

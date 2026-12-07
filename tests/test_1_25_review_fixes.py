@@ -22,6 +22,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from test_timed_overrides import FakeRamses, FakeZone, _Base, _indigo, hl, plugin_mod
+from house_clock import house_now
 from test_timetable_check import REAL, _PLUGIN, as_written
 
 import overheat_monitor as om
@@ -94,7 +95,12 @@ class TestARefusedCommandIsNotRecorded(_Base):
         self.assertFalse(any("reaching Evohome again" in l for l in lines),
                          "the zone still shows the old temperature")
         zone.states["setpointHeat"] = "19.0"
-        zone.states["lastSeen"] = (datetime.now() + timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S")
+        zone.states["lastSeen"] = (house_now() + timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S")
+        with mock.patch.object(hl, "_log", lambda msg, **k: lines.append(msg)):
+            hl.update_radiator_setpoint(zone, 19.0, 11, "Bedroom 2", cache, {}, [], [])
+        self.assertFalse(any("reaching Evohome again" in l for l in lines),
+                         "the zone still shows the old override's end time (finding 113)")
+        zone.states["zoneOverrideUntil"] = (house_now() + timedelta(minutes=121)).strftime("%Y-%m-%d %H:%M")
         with mock.patch.object(hl, "_log", lambda msg, **k: lines.append(msg)):
             for _ in range(2):
                 hl.update_radiator_setpoint(zone, 19.0, 11, "Bedroom 2", cache, {}, [], [])
@@ -113,7 +119,7 @@ class TestARefusedCommandIsNotRecorded(_Base):
         zone, lines = FakeZone(setpoint="16.0"), []
         self._refused_then_accepted(zone, {"Bedroom 2": 16.0}, lines)
         zone.states["setpointHeat"] = "19.0"
-        zone.states["lastSeen"] = (datetime.now() - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+        zone.states["lastSeen"] = (house_now() - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
         self.assertFalse(hl._recovery_confirmed(zone))
         zone.states.pop("lastSeen")
         self.assertFalse(hl._recovery_confirmed(zone), "an absent state is never a match")
@@ -121,7 +127,7 @@ class TestARefusedCommandIsNotRecorded(_Base):
     def test_a_command_never_taken_up_is_forgotten_and_the_outage_stays_open(self):
         zone, lines = FakeZone(setpoint="16.0"), []
         self._refused_then_accepted(zone, {"Bedroom 2": 16.0}, lines)
-        later = datetime.now() + timedelta(seconds=hl.RECOVERY_WAIT_SECS + 5)
+        later = house_now() + timedelta(seconds=hl.RECOVERY_WAIT_SECS + 5)
         self.assertFalse(hl._recovery_confirmed(zone, now=later))
         self.assertEqual(hl._REFUSAL_ANNOUNCED.get("await"), {})
         self.assertEqual(hl._REFUSAL_ANNOUNCED.get("reason"), "the gateway is offline")
@@ -204,14 +210,19 @@ class TestOverheatAlerts(unittest.TestCase):
 
     def _overheat_for_hours(self, passive, reduced=14.0, target=20.0):
         room = "Living Room Front"
+        now  = 1_765_000_000.0
         self.mon.initialize_room(room)
-        self.mon.history[room]["consecutive_cycles"] = self.mon.critical_duration_cycles
-        # 1.27.0: "too warm for six hours" counts judged cycles, which leave out the
-        # hold-off after a step down in the target.
-        self.mon.history[room]["judged_cycles"]      = self.mon.critical_duration_cycles
+        data = self.mon.history[room]
+        data["consecutive_cycles"] = 72
+        data["overheat_since"]     = now - 6 * 3600
+        # 1.27.0: "too warm for six hours" counts judged time, which leaves out the
+        # hold-off after a step down in the target. By the clock since 07-12-2026: this
+        # reading, five minutes after the last, completes the six hours.
+        data["judged_secs"]        = 6 * 3600 - 300
+        data["judged_at"]          = now - 300
         self.mon.update_room(room, True, self.mon.persistent_overheat_temp + 0.1,
                              target + self.mon.persistent_overheat_temp + 0.1, target, 5.0,
-                             is_passive=passive, reduced_temp=reduced)
+                             is_passive=passive, reduced_temp=reduced, now=now)
         return room
 
     def test_a_room_still_too_warm_after_being_turned_down_alerts(self):

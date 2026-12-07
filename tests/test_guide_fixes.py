@@ -117,9 +117,10 @@ class TestLocationPlaceholder(unittest.TestCase):
     def test_one_coordinate_on_the_equator_is_still_a_real_place(self):
         self.assertEqual(self._resolve(0.0, 32.5), (0.0, 32.5))
 
-    def test_blank_dialog_falls_back_to_the_given_default(self):
-        self.assertEqual(self._resolve(0.0, 0.0, prefs={}, fallback_lat=1.0, fallback_lon=2.0),
-                         (1.0, 2.0))
+    def test_a_blank_dialog_is_no_location(self):
+        # It used to become 0,0, open sea at about 27 degrees all year (review
+        # 07-12-2026, finding 3; more in test_weather_location.py).
+        self.assertEqual(self._resolve(0.0, 0.0, prefs={}), (None, None))
 
     def test_startup_and_the_dialog_save_both_use_it(self):
         import inspect

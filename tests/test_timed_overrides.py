@@ -14,7 +14,7 @@ import os
 import sys
 import types
 import unittest
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 _HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "EvoHomeControl.indigoPlugin", "Contents", "Server Plugin"))
 if _HERE not in sys.path:
@@ -73,7 +73,7 @@ class FakeZone:
                  mode="temporary override", ends_in=90):
         self.id = dev_id
         self.name = f"Zone {dev_id}"
-        until = (datetime.now() + timedelta(minutes=ends_in)).strftime(_FMT) if ends_in is not None else ""
+        until = (house_now() + timedelta(minutes=ends_in)).strftime(_FMT) if ends_in is not None else ""
         self.states = {"temperatureInput1": "19.0", "setpointHeat": setpoint,
                        "zoneMode": mode, "zoneOverrideUntil": until,
                        "lastSeen": house_now().strftime("%Y-%m-%d %H:%M:%S")}
@@ -165,13 +165,18 @@ class TestSending(_Base):
         self.assertEqual(self.permanent, [(z.id, 8.0)])
         self.assertEqual(self.ramses.calls, [])
 
-    def test_a_refusal_falls_back_to_permanent_and_stays_there(self):
-        self.ramses.raises = RuntimeError("no such action")
+    def test_a_ramses_too_old_for_timed_settings_gets_permanent_ones_and_stays_there(self):
+        self.ramses.pluginVersion = "1.11.0"
         z = FakeZone(mode="permanent override", ends_in=None)
         hl.send_setpoint(z, 20.5)
         self.assertEqual(self.permanent, [(z.id, 20.5)])
         # Otherwise every cycle would resend every room, forever.
         self.assertFalse(hl.needs_override_refresh(z))
+
+    def test_an_error_from_the_timed_action_is_a_refusal_not_a_permanent_send(self):
+        self.ramses.raises = RuntimeError("no such action")
+        self.assertFalse(hl.send_setpoint(FakeZone(), 20.5))
+        self.assertEqual(self.permanent, [])
 
     def test_saving_the_settings_tries_timed_again(self):
         self.ramses.raises = RuntimeError("no such action")

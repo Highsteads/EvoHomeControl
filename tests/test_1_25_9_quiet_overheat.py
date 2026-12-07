@@ -25,6 +25,8 @@ if "indigo" not in sys.modules:       # no Indigo runtime needed
 
 import overheat_monitor as om  # noqa: E402
 
+START = 1_765_000_000.0
+
 
 class TestQuietOverheat(unittest.TestCase):
     def setUp(self):
@@ -34,11 +36,18 @@ class TestQuietOverheat(unittest.TestCase):
         self.mon._send_pushover = lambda t, m, priority=0: self.sent.append(t) or True
         self.mon._send_email = lambda t, m: self.sent.append(t) or True
         self.mon.event_callback = self.events.append
+        self.when = START                   # one reading every five minutes, by the clock
 
-    def _hot(self, amount, cycles=1, passive=False):
-        for _ in range(cycles):
+    def _hot(self, amount, minutes=0, passive=False):
+        for _ in range(minutes // 5 + 1):
             self.mon.update_room("Conservatory", True, amount, 18 + amount, 18.0, 8.0,
-                                 is_passive=passive, reduced_temp=12.0)
+                                 is_passive=passive, reduced_temp=12.0, now=self.when)
+            self.when += 5 * 60
+
+    def _normal(self, minutes):
+        for _ in range(minutes // 5 + 1):
+            self.mon.update_room("Conservatory", False, 0.0, 17.0, 18.0, 8.0, now=self.when)
+            self.when += 5 * 60
 
     def test_the_default_is_quiet(self):
         self.assertFalse(om.ALERT_WHEN_RADIATOR_DOWN)
@@ -49,14 +58,15 @@ class TestQuietOverheat(unittest.TestCase):
         self.assertEqual(self.events, [])
 
     def test_a_long_persistent_overheat_sends_nothing(self):
-        self._hot(4.5, cycles=self.mon.critical_duration_cycles + 2, passive=True)
+        self._hot(4.5, minutes=6 * 60 + 10, passive=True)
+        self.assertEqual(self.mon.history["Conservatory"]["alert_type"], "PASSIVE_GAIN")
         self.assertEqual(self.sent, [])
         self.assertEqual(self.events, [])
 
     def test_no_all_clear_follows(self):
         self._hot(7.0)
-        for _ in range(self.mon.all_clear_cycles + 1):
-            self.mon.update_room("Conservatory", False, 0.0, 17.0, 18.0, 8.0)
+        self._normal(35)
+        self.assertFalse(self.mon.history["Conservatory"]["alert_sent"])   # it did clear
         self.assertEqual(self.sent, [])
         self.assertEqual(self.events, [])
 

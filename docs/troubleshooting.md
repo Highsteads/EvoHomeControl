@@ -58,7 +58,7 @@ Look at the plugin's own daily log for that room — the [How it works](how-it-w
 
 ## A room shows "Above Target (solar gain)"
 
-The room is warmer than its target although its radiator has been turned down for a while. Usually the warmth is from the sun or from inside the house. But a radiator valve stuck open, or one with flat batteries, looks exactly the same, and nothing tells the plugin whether the valve really closed. So if the room stays too warm for six hours, you get an alert anyway, at normal priority, saying both. Until version 1.25 no alert was sent at all.
+The room is warmer than its target although its radiator has been turned down for 15 minutes or more. Usually the warmth is from the sun or from inside the house. But a radiator valve stuck open, or one with flat batteries, looks exactly the same, and nothing tells the plugin whether the valve really closed. The overheating alerts are off unless you have switched them on (see [How it works](how-it-works.md)), so the plugin logs one line instead. If the room is six degrees or more over its target, or is still getting warmer, that line asks you to check the valve and its batteries. With the alerts switched on, a room that stays too warm for six hours gets an alert at normal priority, saying both.
 
 ## The log says the zone gives no temperature reading
 
@@ -75,6 +75,14 @@ The plugin cannot read the En Suite window sensor, so it cannot see an open wind
 ## The log says the heating cycle failed
 
 Something went wrong in the heating check itself. The line gives the error, followed by the detail needed to find it, which is what to send if you ask for help. The plugin tries again at the next heating check rather than straight away, gives the error again only if it changes, and says *The heating cycle is working again* once it does.
+
+## The log says a room could not be checked
+
+Something went wrong while the plugin worked out one room, and the other rooms carried on. The line gives the error and the detail needed to find it, which is what to send if you ask for help. Until the fault clears the room may not be set at all, so its window, away and boost rules stop. Its last setting runs out after the time chosen in **If Indigo stops, radiators go back to the Evohome timetable after**, and the room then follows the timetable on your Evohome controller. With **Never** it keeps the last setting instead. The plugin tries the room again at every heating check, gives the error again only if it changes, and says the room *is being checked again* once it works.
+
+## The log says the plugin's saved state could not be read
+
+The file in which the plugin keeps a running timed boost, a summer force-on, the Cancel Timed Boost holds and the En Suite morning and drying run, so that they carry on after a restart, was damaged. The plugin starts without it and keeps a copy beside it as plugin_state.json.unreadable, in the plugin's folder under Indigo's Preferences. Start again anything that should still be running. On a first start there is no such file, and nothing is said.
 
 ## The log says the Boost variable has been set to yes for more than 4 hours
 

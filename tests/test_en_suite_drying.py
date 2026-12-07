@@ -1338,12 +1338,14 @@ class TestMeasuredOutdoorReading(unittest.TestCase):
         self.assertEqual(w.get_outdoor_temp(), 9.5, "the heating cycle is unchanged")
 
     def test_ecowitt_comes_first(self):
-        _indigo.devices[4242] = FakeDevice("Ecowitt", {"temperature": 7.2, "deviceOnline": True})
+        _indigo.devices[4242] = FakeDevice("Ecowitt", {"temperature": 7.2, "deviceOnline": True,
+                                                         "temperatureUnit": "degC"})
         w = self._weather(ecowitt_dev_id=4242)
         w.current, w.last_update = {"temp": 15.0}, datetime.now()
         self.assertEqual(w.get_measured_outdoor_temp(), 7.2)
 
     def test_bypass_skips_ecowitt(self):
-        _indigo.devices[4242] = FakeDevice("Ecowitt", {"temperature": 7.2, "deviceOnline": True})
+        _indigo.devices[4242] = FakeDevice("Ecowitt", {"temperature": 7.2, "deviceOnline": True,
+                                                         "temperatureUnit": "degC"})
         w = self._weather(ecowitt_dev_id=4242, bypass=True)
         self.assertIsNone(w.get_measured_outdoor_temp())

@@ -49,6 +49,44 @@ ECOWITT_MAX_AGE_SECS = 1800
 OWM_MAX_AGE_SECS     = 3 * 3600
 
 
+def unit_kind(unit):
+    """'C' or 'F' for a temperature unit as the Ecowitt plugin writes it ('degC',
+    'degF'), or None when it is missing or not one of the two. Only the letters count,
+    so 'degC', 'C' and 'Celsius' are all Celsius."""
+    letters = "".join(ch for ch in str(unit or "").lower() if "a" <= ch <= "z")
+    if letters in ("c", "degc", "celsius", "degreesc", "degreescelsius"):
+        return "C"
+    if letters in ("f", "degf", "fahrenheit", "degreesf", "degreesfahrenheit"):
+        return "F"
+    return None
+
+
+def ecowitt_celsius(states):
+    """(degrees Celsius, None) from an Ecowitt device's states, or (None, problem).
+
+    The Ecowitt plugin writes 'temperature' in the unit its own Configure dialog is set
+    to, and 'temperatureUnit' beside it. Read as Celsius whatever the unit, a 40 degF
+    morning was 40 degrees and every radiator went to 8 (review 07-12-2026, finding 2).
+    A missing unit, or one that is neither, is no reading: guessing would turn an
+    unknown into a value. A Celsius reading comes out exactly as written."""
+    raw = states.get("temperature")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None, "a temperature that is not a number"
+    unit = states.get("temperatureUnit")
+    kind = unit_kind(unit)
+    if kind == "C":
+        return value, None
+    if kind == "F":
+        return (value - 32.0) * 5.0 / 9.0, None
+    text = str(unit or "").strip()
+    if not text:
+        return None, "no temperature unit"
+    shown = text[:20].encode("ascii", "replace").decode("ascii")
+    return None, f"a temperature unit EvoHomeControl cannot read ('{shown}')"
+
+
 class WeatherData:
     """
     Outdoor temperature with Ecowitt as primary source, OWM as fallback.
@@ -63,14 +101,13 @@ class WeatherData:
       2. bypass_temp
     """
 
-    def __init__(self, api_key, cache_path, lat=0.0, lon=0.0,
+    def __init__(self, api_key, cache_path, lat=None, lon=None,
                  bypass=False, bypass_temp=6.0, cache_ttl_secs=900,
                  ecowitt_dev_id=None):
-        # NOTE: lat/lon default to 0.0/0.0 (Null Island) on purpose — callers
-        # are expected to pass real coordinates resolved from IndigoSecrets
-        # or PluginConfig. The plugin's startup path always does so; the
-        # defensive default just avoids leaking the developer's home
-        # coordinates if anyone instantiates this class directly.
+        # lat/lon are None when there is no usable location (plugin._resolve_location):
+        # then nothing is fetched from OpenWeatherMap, and get_outdoor_temp() falls back
+        # to bypass_temp. They used to default to 0,0, open sea at about 27 degrees all
+        # year, which held every radiator at 8 (review 07-12-2026, finding 3).
         self.api_key        = api_key
         self.cache_path     = cache_path
         self.lat            = lat
@@ -92,6 +129,10 @@ class WeatherData:
         # not flood the event log every cycle.
         self._ecowitt_last_warn = {}   # {reason: timestamp}
         self._ECOWITT_WARN_INTERVAL = 1800  # 30 minutes
+        # The unit problem last warned about, so it is said once, not every cycle.
+        self._ecowitt_unit_problem = None
+        # Where get_outdoor_temp() last took its figure: "ecowitt", "owm" or "fallback".
+        self.outdoor_source = None
 
     def _rebuild_url(self):
         """(Re)build the OWM One Call URL from the current key + coordinates."""
@@ -101,10 +142,19 @@ class WeatherData:
             f"&units=metric&exclude=alerts"
         )
 
+    @property
+    def has_location(self):
+        """True when there is a location to ask OpenWeatherMap about."""
+        return self.lat is not None and self.lon is not None
+
     def set_credentials(self, api_key, lat, lon):
         """Update key + coordinates and rebuild the request URL. Used by
         closedPrefsConfigUi so a changed API key or location takes effect
-        immediately rather than only after a plugin restart."""
+        immediately rather than only after a plugin restart. Weather fetched for
+        another place, or for none, is dropped, so it is not used for the new one."""
+        if (lat, lon) != (self.lat, self.lon):
+            self.current, self.minutely, self.hourly, self.daily = {}, [], [], []
+            self.last_update = None
         self.api_key = api_key
         self.lat     = lat
         self.lon     = lon
@@ -120,6 +170,12 @@ class WeatherData:
         Returns True on success (cache hit or fresh fetch), False on failure.
         """
         now_ts = time.time()
+
+        # No location, no weather: the cache may hold an answer for open sea or for
+        # another place, and a fetch would ask about one. startup() and the Configure
+        # save say why once; saying it here would repeat it every fetch.
+        if not self.has_location:
+            return False
 
         # --- Try cache first ---
         try:
@@ -232,6 +288,7 @@ class WeatherData:
         # --- Primary: Ecowitt (when bypass=False and device configured) ---
         ecowitt = self._ecowitt_temp()
         if ecowitt is not None:
+            self.outdoor_source = "ecowitt"
             return ecowitt
 
         # --- Secondary: OWM, if it is recent. self.current is never cleared, so a
@@ -239,11 +296,14 @@ class WeatherData:
         owm_temp = self.get_current('temp') if self._owm_age_secs() <= OWM_MAX_AGE_SECS else None
         if owm_temp is not None:
             try:
-                return float(owm_temp)
+                value = float(owm_temp)
+                self.outdoor_source = "owm"
+                return value
             except (ValueError, TypeError):
                 pass
 
         # --- Last resort ---
+        self.outdoor_source = "fallback"
         return self.bypass_temp
 
     def _owm_age_secs(self):
@@ -295,7 +355,9 @@ class WeatherData:
                 )
                 return None
             if online and temp is not None:
-                return float(temp)
+                celsius, problem = ecowitt_celsius(dev.states)
+                self._note_unit_problem(problem)
+                return celsius
             # Distinguish the two failure modes so the log is meaningful
             if not online:
                 self._warn_ecowitt(
@@ -350,6 +412,20 @@ class WeatherData:
     def get_daily_forecast(self, days=7):
         """Return daily forecast for next N days."""
         return list(self.daily[:days]) if self.daily else []
+
+    def _note_unit_problem(self, problem):
+        """Say once that the Ecowitt reading is in a unit that cannot be read, and what
+        is used instead; a problem that clears and comes back is said again."""
+        if problem == self._ecowitt_unit_problem:
+            return
+        self._ecowitt_unit_problem = problem
+        if problem is None:
+            _slog("[Weather] The Ecowitt outdoor reading can be read again, so it is used again.")
+            return
+        _slog(f"[Weather] The Ecowitt outdoor sensor has {problem}, so its reading is not "
+              f"used. The heating takes the outdoor temperature from OpenWeatherMap "
+              f"instead, or the fallback of {self.bypass_temp:g} degrees when that has "
+              f"none, until it does.", level="WARNING")
 
     def _warn_ecowitt(self, reason, message):
         """Rate-limited warning for Ecowitt issues (one per reason per 30 min)."""

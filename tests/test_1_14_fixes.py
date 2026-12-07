@@ -15,6 +15,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -210,7 +211,9 @@ class TestGlobalBoostAndOverheat(_Rooms):
     def test_a_warming_room_on_global_boost_gets_its_boost(self, _slide):
         monitor = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
         monitor.initialize_room("Conservatory")
-        monitor.history["Conservatory"]["temp_history"] = [18.3, 18.4]
+        now = time.time()                         # readings five minutes apart
+        monitor.history["Conservatory"]["temp_history"] = [[now - 600, 18.3],
+                                                           [now - 300, 18.4]]
         self._room(temp=18.6, is_boost=True, overheat_monitor=monitor)
         self.assertEqual(self.written, [22.0])
 
@@ -219,7 +222,9 @@ class TestGlobalBoostAndOverheat(_Rooms):
     def test_a_room_already_past_its_boosted_target_stays_at_its_boost(self, _slide):
         monitor = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
         monitor.initialize_room("Conservatory")
-        monitor.history["Conservatory"]["temp_history"] = [22.2, 22.4]
+        now = time.time()
+        monitor.history["Conservatory"]["temp_history"] = [[now - 600, 22.2],
+                                                           [now - 300, 22.4]]
         self._room(temp=22.6, is_boost=True, overheat_monitor=monitor)
         # 1.32.0: the Boost variable holds its temperature, as a timed boost does.
         self.assertEqual(self.written, [22.0])

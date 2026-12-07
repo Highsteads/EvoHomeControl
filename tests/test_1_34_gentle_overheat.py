@@ -18,15 +18,22 @@ import overheat_monitor as om
 
 ROOM   = "Dining Room"
 TARGET = 20.0
+START  = 1_765_000_000.0
 
 
 class TestTheGentleRule(unittest.TestCase):
+    """One check every five minutes, by the clock: since 07-12-2026 the half hour is
+    measured from the first reading over the line, not counted in checks."""
 
     def setUp(self):
-        self.mon = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.mon  = om.OverheatMonitor(os.path.join(tempfile.mkdtemp(), "h.json"))
+        self.when = START
 
-    def _check(self, temp, room=ROOM):
-        return hl.check_overheating(temp, TARGET, room, self.mon, run_interval_mins=5)
+    def _check(self, temp, room=ROOM, target=TARGET):
+        result = hl.check_overheating(temp, target, room, self.mon, run_interval_mins=5,
+                                      now=self.when)
+        self.when += 5 * 60
+        return result
 
     def test_the_trial_rooms(self):
         self.assertEqual(hl.GENTLE_OVERHEAT_ROOMS, {"Dining Room", "Living Room Door"})
@@ -45,30 +52,30 @@ class TestTheGentleRule(unittest.TestCase):
             self.assertEqual(self._check(21.4), (False, TARGET, 0.0))
 
     def test_well_over_target_is_lowered_by_one_only_after_half_an_hour(self):
-        for _ in range(5):                          # 25 minutes
+        for _ in range(6):                          # the first reading and 25 minutes on
             self.assertEqual(self._check(21.8), (False, TARGET, 0.0))
-        hot, setting, amount = self._check(21.8)    # the sixth check, 30 minutes
+        hot, setting, amount = self._check(21.8)    # 30 minutes after the first
         self.assertTrue(hot)
         self.assertEqual(setting, TARGET - hl.GENTLE_BACKOFF)
         self.assertAlmostEqual(amount, 1.8)
 
     def test_a_dip_back_under_the_line_starts_the_half_hour_again(self):
-        for _ in range(5):
+        for _ in range(6):
             self._check(21.8)
         self._check(21.2)
         self.assertEqual(self._check(21.8), (False, TARGET, 0.0))
 
     def test_it_goes_back_with_no_wait_once_near_target(self):
-        for _ in range(6):
+        for _ in range(7):
             self._check(21.8)
         self.assertTrue(self._check(20.9)[0])       # still lowered while over the release line
         self.assertEqual(self._check(20.5), (False, TARGET, 0.0))
         self.assertEqual(self._check(21.0), (False, TARGET, 0.0))
 
     def test_the_setting_is_never_under_the_floor(self):
-        for _ in range(6):
-            result = hl.check_overheating(15.0, 12.5, ROOM, self.mon, run_interval_mins=5)
-        self.assertEqual(result[1], hl.OVERHEAT_MIN_SETPOINT)
+        for _ in range(7):
+            result = self._check(15.0, target=12.5)
+        self.assertEqual(result, (True, hl.OVERHEAT_MIN_SETPOINT, 2.5))
 
 
 if __name__ == "__main__":

@@ -5,10 +5,11 @@
 #              setpointChangedAt, temperatureSeen and lastSeen, and a contact's lastSeen,
 #              as Europe/London wall time with no offset. A fixture that writes them from
 #              the test machine's own clock is wrong anywhere but London, so those tests
-#              failed under TZ=America/Los_Angeles and TZ=Pacific/Auckland. Times another
-#              plugin writes in the Mac's own zone (the Ecowitt lastUpdate) and the zone's
-#              zoneOverrideUntil, which the plugin still compares with the Mac's clock,
-#              keep the machine's clock.
+#              failed under TZ=America/Los_Angeles and TZ=Pacific/Auckland. A zone's
+#              zoneOverrideUntil is house time too: the plugin reads it as Europe/London
+#              since 07-12-2026 (review findings 111 and 118). Times another plugin
+#              writes in the Mac's own zone (the Ecowitt lastUpdate) keep the machine's
+#              clock.
 # Author:      CliveS & Claude Opus 5.5
 # Date:        07-12-2026
 # Version:     1.0

@@ -85,13 +85,15 @@ INDIGO = _install_indigo()
 
 @pytest.fixture(autouse=True)
 def _fresh_heating_records():
-    """heating_logic keeps three records in memory only: this plugin's recent sends to
-    each zone, the setting each zone showed when last stamped, and which rooms have been
-    told a contact cannot be read. Cleared before every test, so one test's zone cannot
-    make the next one's change look like a late echo or a move already seen."""
+    """heating_logic keeps some records in memory only: this plugin's recent sends to
+    each zone, the setting each zone showed when last stamped, which rooms have been told
+    a contact cannot be read, the kind of setting each zone was last sent and the RAMSES
+    ESP version texts already warned about. Cleared before every test, so one test's zone
+    cannot make the next one's change look like a late echo or a move already seen."""
     hl_mod = sys.modules.get("heating_logic")
     if hl_mod is not None:
-        for name in ("_SENT_RECENT", "_SEEN_SETTING", "_CONTACT_UNKNOWN_ANNOUNCED"):
+        for name in ("_SENT_RECENT", "_SEEN_SETTING", "_CONTACT_UNKNOWN_ANNOUNCED",
+                     "_LAST_KIND", "_VERSION_WARNED"):
             record = getattr(hl_mod, name, None)
             if isinstance(record, dict):
                 record.clear()
