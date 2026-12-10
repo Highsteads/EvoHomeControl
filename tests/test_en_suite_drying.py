@@ -255,10 +255,11 @@ class TestDryingSurvivesTheCutOffs(unittest.TestCase):
         self.assertEqual(self.written, [22.0])
 
     def test_away_mode_still_beats_the_drying_run(self):
-        # An empty house has no wet towels, so away is deliberately the winner.
+        # An empty house has no wet towels, so away is deliberately the winner. The
+        # En Suite's Away setting is 16 (1.35.9).
         store = {"en_suite_drying_active": True, "en_suite_drying_temp": 22.0}
         self._run(store, outdoor=5.0, is_away=True)
-        self.assertEqual(self.written, [hl.AWAY_TEMP])
+        self.assertEqual(self.written, [16.0])
 
     def test_an_open_window_still_closes_the_valve_during_a_run(self):
         _indigo.devices[hl.DEV_EN_SUITE_WINDOW_ID] = _window(shut=False)

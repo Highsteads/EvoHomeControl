@@ -3,9 +3,9 @@
 # Filename:    heating_logic.py
 # Description: Core heating logic — room processing, overheat detection, special rules
 #              Ported from EvoHome_Radiator_Update.py v8.14
-# Author:      CliveS & Claude Sonnet 4.6; Codex GPT-6 (1.8)
-# Date:        01-11-2026 UK
-# Version:     1.13
+# Author:      CliveS & Claude Sonnet 4.6; Codex GPT-6 (1.8); Claude Opus 5.5 (1.14)
+# Date:        10-12-2026 09:20 UK
+# Version:     1.14
 
 import logging
 import re
@@ -160,6 +160,10 @@ WARM_WEATHER_REDUCTION      =  2.0
 WARM_WEATHER_TRIGGER_LOW    =  8.0
 WARM_WEATHER_REDUCTION_LOW  =  1.0
 AWAY_TEMP                   = 14.0
+# The En Suite under Away (1.35.9, CliveS 08-12-2026): 16 whatever the weather, where
+# every other room gets AWAY_TEMP, or AWAY_TEMP + 2 below 3 degrees outside. A day above
+# OUTDOOR_TEMP_TRIGGER outside still takes it down to 8, as for every room.
+EN_SUITE_AWAY_TEMP          = 16.0
 BOTH_OUT_OFFSET             = -4
 MAX_ROOM_TEMP               = 30.0
 TEMP_CHANGE_TOLERANCE       =  0.1
@@ -171,8 +175,9 @@ CONSERVATORY_DOOR_SHUT_TEMP = 12.0
 # the time, and the longest gap was 72 minutes, once, on all 12 zones together (a
 # gateway blip). When the gateway wedged from 26 to 31 May 2026 every zone kept its
 # last temperature for five days and the plugin went on acting on them.
-# trvLastSeen is NOT used: an idle valve can go 8 hours without a message of its
-# own while the controller keeps reporting the zone.
+# trvLastSeen is NOT used for this: an idle valve can go 8 hours without a message of
+# its own while the controller keeps reporting the zone. It only decides whether a stale
+# zone is logged as INFO (valve still heard) or WARNING (1.35.9, valve_heard_recently).
 #
 # 1.18.0: the age is of the TEMPERATURE, from RAMSES ESP 1.16.0's temperatureSeen.
 # lastSeen also moves on the controller's setpoint and mode reports, so a zone whose
@@ -1702,19 +1707,64 @@ def is_within_summer_off(today, start_month, start_day, end_month, end_day):
 _ZONE_STALE_LATCH = {}
 
 
-def _note_zone_reading(room_name, problem, age=None, last_temp=None, log_buffer=None):
+# A stale zone whose valve is still heard is logged as INFO, not WARNING (1.35.9, CliveS
+# 08-12-2026). The latch then holds this, so the WARNING still comes if the valve goes
+# quiet later in the same spell.
+_STALE_VALVE_HEARD = "stale, valve heard"
+
+
+def valve_heard_recently(dev, now=None):
+    """True when RAMSES ESP has heard this zone's valve within ZONE_STALE_MINUTES and
+    does not call any of its valves silent; False when it has not; None when it cannot
+    be told (no trvLastSeen, or one that cannot be read). The Conservatory drops out of
+    the controller's 30C9 broadcast for 1 to 8 hours (measured 07-12-2026) while its
+    valve goes on sending, and a valve sends its heat demand about every 20 minutes.
+
+    trvLastSeen is RAMSES ESP's local wall time with no offset, the newest packet from
+    any valve in the zone; trvStatus is "answering", "silent" or "unknown"."""
+    try:
+        states = dev.states
+        status = states.get("trvStatus")
+        raw    = states.get("trvLastSeen")
+    except Exception:
+        return None
+    if status == "silent":
+        return False
+    if not raw:
+        return None
+    try:
+        seen = dt.strptime(str(raw)[:19], "%Y-%m-%d %H:%M:%S")
+    except (ValueError, TypeError):
+        return None
+    age = _local_text_age_minutes(seen, _now_epoch(now))
+    if age < 0:
+        return None
+    return age <= ZONE_STALE_MINUTES
+
+
+def _note_zone_reading(room_name, problem, age=None, last_temp=None, log_buffer=None,
+                       valve_heard=None):
     """Say once when a zone's temperature can no longer be used, and once when it can
     again (review 07-12-2026, findings 9, 36 and 115: the missing-reading warning was
     not latched, and both warnings said the radiator kept its last setting, which was
-    not what happened). problem is "missing", "stale" or None for a good reading."""
+    not what happened). problem is "missing", "stale" or None for a good reading.
+
+    A stale reading while the zone's valve is still heard (valve_heard True) is said
+    as INFO: the controller has left the zone out of its broadcast, and the valve is
+    still working (1.35.9). With the valve quiet too, or its state unknown, it is a
+    WARNING, and one comes if the valve goes quiet, or can no longer be checked, after
+    the INFO line. A WARNING already given is not followed by an INFO line when the
+    valve is heard again."""
     if problem is None:
         if _ZONE_STALE_LATCH.pop(room_name, None):
             _log(f"{room_name}: the zone is reporting again, so the heating uses its "
                  f"temperature again.", log_buffer=log_buffer)
         return
-    if _ZONE_STALE_LATCH.get(room_name) == problem:
+    latched = _ZONE_STALE_LATCH.get(room_name)
+    quiet = problem == "stale" and valve_heard is True
+    if latched == problem or (quiet and latched == _STALE_VALVE_HEARD):
         return
-    _ZONE_STALE_LATCH[room_name] = problem
+    _ZONE_STALE_LATCH[room_name] = _STALE_VALVE_HEARD if quiet else problem
     if problem == "missing":
         heard = "the zone gives no temperature reading"
     elif age is None or age == float("inf") or last_temp is None:
@@ -1722,6 +1772,16 @@ def _note_zone_reading(room_name, problem, age=None, last_temp=None, log_buffer=
     else:
         heard = (f"no temperature has been reported for this zone for {age:.0f} minutes, "
                  f"so its last reading of {last_temp:.1f} degrees is not used")
+    if quiet:
+        _log(f"{room_name}: {heard}. Its valve is still being heard, so the controller "
+             f"has only left the zone out of its broadcast. Until it reports again the "
+             f"radiator is set by the room's plan and every rule except the overheat "
+             f"one, and the valve holds that setting by its own sensor.",
+             log_buffer=log_buffer)
+        return
+    if problem == "stale" and latched == _STALE_VALVE_HEARD:
+        heard += (", and its valve has now gone quiet too" if valve_heard is False
+                  else ", and whether its valve is still heard can no longer be told")
     _log(f"{room_name}: {heard}. Until it reports again the radiator is set by the room's "
          f"plan and every rule except the overheat one, and the valve holds that setting "
          f"by its own sensor.", level="WARNING", log_buffer=log_buffer)
@@ -2433,7 +2493,8 @@ def get_log_message(message_code, room_name, current_setpoint, new_temp,
         5:  "Door closed        (reduced 12degC)",
         6:  "Fixed at target",
         7:  f"Outdoor >{OUTDOOR_TEMP_TRIGGER}degC        (valve closed)",
-        8:  "Away mode active",
+        8:  ("Away mode active   (En Suite 16degC)" if room_name == "En Suite"
+             else "Away mode active"),
         9:  f"Reduced   {abs(current_setpoint - new_temp):>5.1f}degC",
         10: f"Increase  {abs(new_temp):>5.1f}degC  (valve opened)",
         11: f"Heating   {temp_diff:>+5.1f}degC  (valve opened)",
@@ -3124,7 +3185,8 @@ def process_room_temperature(
         else:
             age = zone_reading_age_minutes(dev_radiator)
             if age is not None and age > ZONE_STALE_MINUTES:
-                _note_zone_reading(room_name, "stale", age, dev_temp, log_buffer=log_buffer)
+                _note_zone_reading(room_name, "stale", age, dev_temp, log_buffer=log_buffer,
+                                   valve_heard=valve_heard_recently(dev_radiator))
                 dev_temp = None
             else:
                 _note_zone_reading(room_name, None, log_buffer=log_buffer)
@@ -3256,10 +3318,14 @@ def process_room_temperature(
 
     # --- Standard priority overrides ---
 
-    # Away mode
+    # Away mode. The En Suite is 16 whatever the weather (1.35.9), with message 8 so
+    # every rule after this treats it exactly as Away in any other room.
     if is_away and message not in (17, 23):
         outdoor = current_outdoor_temp if current_outdoor_temp is not None else 10.0
-        if outdoor < 3.0:
+        if room_name == "En Suite":
+            new_temp = EN_SUITE_AWAY_TEMP
+            message  = 8
+        elif outdoor < 3.0:
             new_temp = AWAY_TEMP + 2.0
             message  = 15  # freeze protection
         else:

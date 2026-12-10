@@ -22,6 +22,7 @@ PROMISED = [
     ("WARM_WEATHER_TRIGGER",        9.0,  "how-it-works.md: two degrees come off above 9"),
     ("WARM_WEATHER_REDUCTION",      2.0,  "how-it-works.md: two degrees come off above 9"),
     ("AWAY_TEMP",                   14.0, "how-it-works.md and modes-and-boosts.md: Away holds every room at 14"),
+    ("EN_SUITE_AWAY_TEMP",          16.0, "how-it-works.md, modes-and-boosts.md and en-suite.md: Away holds the En Suite at 16"),
     ("BOTH_OUT_OFFSET",             -4,   "how-it-works.md: Both out takes four degrees off"),
     ("CONSERVATORY_DOOR_SHUT_TEMP", 12.0, "how-it-works.md: the shut sliding door holds the Conservatory at 12"),
 ]

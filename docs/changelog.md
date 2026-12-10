@@ -7,6 +7,13 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.9 - 10 December 2026
+
+Two changes asked for after the heating review.
+
+- With away mode on, the En Suite is held at 16 degrees whatever the weather, where it used to get 14, or 16 below 3 degrees outside, like every other room. A day above 14 degrees outside still takes it down to 8, and an open window, a temperature set by hand and the overheat rule work as before. The Set Away Mode choice and the Event Log line say so. Every other room is unchanged.
+- When a room's temperature has not been reported for 45 minutes but RAMSES ESP still hears its radiator valve, the Event Log now says so as information, not a warning. It is still a warning when the valve has gone quiet too, or RAMSES ESP cannot say, including when the valve goes quiet after the information line. What the heating does is the same either way.
+
 ## 1.35.8 - 7 December 2026
 
 Heating deep review, batch A7: the wording of the Away choice and the dialog labels. The Away choice in Set Away Mode now says what Away does, 14 degrees, or 16 when it is below 3 degrees outside, where it used to say 14 degrees in every room. The labels in the plugin's dialogs are plain text now, with no long dashes or degree signs, and a test keeps them that way.

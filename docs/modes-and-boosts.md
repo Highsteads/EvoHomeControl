@@ -11,7 +11,7 @@ Most of the modes are Indigo variables, so anything in Indigo can switch them â€
 
 For when the house is empty for days at a time.
 
-Set the **Away** variable to `true`, or use the **Set Away Mode** action, and every room is held at 14 degrees, or 16 degrees when it is below 3 degrees outside, to keep the house safe from frost. A room that is overheating is still turned down, and an open window or door still takes its radiator down to 8 degrees. Boost and Both out make no difference while away mode is on. Set it back to `false`, or run **Set Away Mode** with **Inactive (resume schedule)**, and the rooms go back to their plans.
+Set the **Away** variable to `true`, or use the **Set Away Mode** action, and every room is held at 14 degrees, or 16 degrees when it is below 3 degrees outside, to keep the house safe from frost. The En Suite is held at 16 degrees whatever the weather. A room that is overheating is still turned down, and an open window or door still takes its radiator down to 8 degrees, as does a day above 14 degrees outside. Boost and Both out make no difference while away mode is on. Set it back to `false`, or run **Set Away Mode** with **Inactive (resume schedule)**, and the rooms go back to their plans.
 
 The **Set Away Mode** action runs a heating check straight away, so the change happens within 30 seconds rather than at the next check.
 

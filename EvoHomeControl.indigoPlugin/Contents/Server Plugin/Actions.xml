@@ -61,7 +61,7 @@
             <Field id="awayActive" type="menu" defaultValue="true">
                 <Label>Away mode:</Label>
                 <List>
-                    <Option value="true">Active (14 degrees, or 16 below 3 degrees outside)</Option>
+                    <Option value="true">Active (14 degrees, or 16 below 3 degrees outside; En Suite always 16)</Option>
                     <Option value="false">Inactive (resume schedule)</Option>
                 </List>
             </Field>

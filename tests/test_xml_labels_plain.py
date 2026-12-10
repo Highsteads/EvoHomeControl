@@ -39,3 +39,4 @@ def test_the_away_option_says_both_away_temperatures():
     text = option.text
     assert f"{hl.AWAY_TEMP:g} degrees" in text
     assert f"{hl.AWAY_TEMP + 2.0:g} below 3 degrees outside" in text
+    assert f"En Suite always {hl.EN_SUITE_AWAY_TEMP:g}" in text
