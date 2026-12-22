@@ -240,8 +240,8 @@ def test_an_end_time_hold_must_show_its_own_end_time(hl, wire):
 # ------------------------------------------ no answer from a RAMSES ESP that answers (A2 N1)
 
 def test_no_answer_from_a_ramses_that_always_answers_is_a_refusal(hl, wire):
-    """Under Woad, a RAMSES ESP that stops between the running check and the action
-    gives back None without raising. 1.18.0 and later always answer, so None means
+    """A RAMSES ESP that stops between the running check and the action can give
+    back None without raising. 1.18.0 and later always answer, so None means
     nothing was sent, and the room must not be recorded as set."""
     wire.ramses.answer = None
     zone = _zone()

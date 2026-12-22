@@ -41,7 +41,7 @@ if _HERE not in sys.path:
 # THEIR import, so swapping the object would leave them reading a stale stub.
 # ---------------------------------------------------------------------------
 # Scratch files go under the system temp folder for this user (TMPDIR), never /tmp: a file
-# left in /private/tmp fails Woad's exit runs (24-11-2026).
+# left in /private/tmp fails other checks on the same Mac (24-11-2026).
 _SCRATCH_DIR = None
 
 

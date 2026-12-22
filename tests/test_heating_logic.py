@@ -28,7 +28,7 @@ _indigo = sys.modules.get("indigo") or types.ModuleType("indigo")
 
 
 # Scratch files go under the system temp folder for this user (TMPDIR), never /tmp: a file
-# left in /private/tmp fails Woad's exit runs (24-11-2026).
+# left in /private/tmp fails other checks on the same Mac (24-11-2026).
 _SCRATCH_DIR = None
 
 
