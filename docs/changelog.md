@@ -7,6 +7,14 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.35.10 - 23 December 2026
+
+A mistyped line in the shared secrets file no longer stops the heating.
+
+- If `IndigoSecrets.py` has a slip in it, such as a password with no quotes round it, the plugin now starts all the same. The Event Log says which line to look at, and never shows what is on it. Until that is put right and the plugin restarted, it uses what is in the Configure boxes. Before, the plugin did not start at all, so nothing looked after the heating, and the line went into the Event Log, password and all.
+- How long a temperature set by hand is held is now saved with the plugin's other records, so the Heating page of Dashboards 3.110.0 can say how long a change will last, if you have chosen another time than an hour.
+- No room is heated any differently.
+
 ## 1.35.9 - 10 December 2026
 
 Two changes asked for after the heating review.

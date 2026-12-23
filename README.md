@@ -2,7 +2,7 @@
 
 **Runs a Honeywell Evohome house room by room from Indigo, around the clock, with no cloud involved.**
 
-**Version:** 1.35.9 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
+**Version:** 1.35.10 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
 
 **[Read the full guide](https://highsteads.github.io/EvoHomeControl/)** — setting up, how each room's temperature is decided, and what to do when something goes wrong.
 
@@ -47,6 +47,8 @@ It needs:
 The [full guide](https://highsteads.github.io/EvoHomeControl/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.35.10** - A mistyped line in the shared `IndigoSecrets.py` file no longer stops the plugin or shows itself in the Event Log, and the Heating page of Dashboards can say how long a change by hand is held.
 
 **v1.35.9** - With away mode on, the En Suite is held at 16 degrees whatever the weather, and a room whose temperature has stopped arriving while its valve is still heard gets an information line in the Event Log rather than a warning.
 

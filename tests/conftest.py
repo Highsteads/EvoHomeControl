@@ -9,9 +9,9 @@
 #              replaces a module object another test already bound to - swapping it would
 #              leave heating_logic reading a stub nobody updates (see test_heating_logic.py).
 #              Only names plugin code actually touches, and only real Indigo names.
-# Author:      CliveS & Claude Opus 5.5
-# Date:        01-11-2026
-# Version:     1.1
+# Author:      CliveS & Claude Opus 5.5; Claude Opus 5.6 (1.2)
+# Date:        23-12-2026
+# Version:     1.2
 
 import glob
 import os
@@ -82,6 +82,10 @@ def _install_indigo():
 
 
 INDIGO = _install_indigo()
+
+# An empty stand-in for IndigoSecrets.py, before plugin.py is loaded: on the Mac that runs
+# Indigo the real one is on the path, and no test may read it (1.35.10).
+sys.modules["IndigoSecrets"] = types.ModuleType("IndigoSecrets")
 
 
 @pytest.fixture(autouse=True)

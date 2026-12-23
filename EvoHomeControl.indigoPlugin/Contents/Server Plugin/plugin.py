@@ -4,8 +4,8 @@
 # Description: EvoHome Heating Controller — Indigo plugin main class
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
-# Date:        10-12-2026 UK
-# Version:     1.35.9
+# Date:        23-12-2026 UK
+# Version:     1.35.10
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -54,35 +54,17 @@ except ImportError:
         return default
 
 # ---------------------------------------------------------------------------
-# OWM API key from IndigoSecrets.py (overrides PluginConfig if present)
+# IndigoSecrets.py first, the Configure dialog's boxes after it. Read through
+# secrets_file, so a mistyped line in it neither stops the plugin nor reaches
+# the Event Log (1.35.10).
 # ---------------------------------------------------------------------------
-sys.path.insert(0, "/Library/Application Support/Perceptive Automation")
-try:
-    from IndigoSecrets import OWM_API_KEY as _SECRETS_OWM_KEY
-except ImportError:
-    _SECRETS_OWM_KEY = ""
+from secrets_file import problem as secrets_problem, secret
 
-# Try to import Pushover user key from secrets too
-try:
-    from IndigoSecrets import PUSHOVER_USER_TOKEN as _SECRETS_PUSHOVER_KEY
-except ImportError:
-    _SECRETS_PUSHOVER_KEY = ""
-
-# Overheat alert email — secrets-first, PluginConfig fallback
-try:
-    from IndigoSecrets import OVERHEAT_ALERT_EMAIL as _SECRETS_OVERHEAT_EMAIL
-except ImportError:
-    _SECRETS_OVERHEAT_EMAIL = ""
-
-# Location (lat/lon) — secrets-first, PluginConfig fallback
-try:
-    from IndigoSecrets import LATITUDE as _SECRETS_LATITUDE
-except ImportError:
-    _SECRETS_LATITUDE = None
-try:
-    from IndigoSecrets import LONGITUDE as _SECRETS_LONGITUDE
-except ImportError:
-    _SECRETS_LONGITUDE = None
+_SECRETS_OWM_KEY        = secret("OWM_API_KEY")
+_SECRETS_PUSHOVER_KEY   = secret("PUSHOVER_USER_TOKEN")
+_SECRETS_OVERHEAT_EMAIL = secret("OVERHEAT_ALERT_EMAIL")
+_SECRETS_LATITUDE       = secret("LATITUDE", None)
+_SECRETS_LONGITUDE      = secret("LONGITUDE", None)
 
 # ---------------------------------------------------------------------------
 # Plugin modules
@@ -237,7 +219,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.9"
+PLUGIN_VERSION  = "1.35.10"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -832,6 +814,10 @@ class Plugin(indigo.PluginBase):
 
     def startup(self):
         _log(f"{PLUGIN_NAME} v{PLUGIN_VERSION} starting")
+        if secrets_problem():
+            _log(f"[Startup] {secrets_problem()} Until it is put right and this plugin is "
+                 f"restarted, the plugin uses only what its Configure dialog holds.",
+                 level="ERROR")
 
         run_interval = self._run_interval_mins()
         heating_logic.set_override_minutes(self._override_minutes(self.pluginPrefs))
@@ -1939,11 +1925,18 @@ class Plugin(indigo.PluginBase):
 
     def _record_hand_holds(self):
         """Save which rooms are being left alone because somebody set them by hand, and
-        until when, so the Heating page can say so on each tile (1.29.0). Written only
-        when it changes: this runs every tick."""
-        holds = self._current_hand_holds()
-        if holds != self.store.get("hand_holds", {}):
-            self.store["hand_holds"] = holds
+        until when, so the Heating page can say so on each tile (1.29.0), and how long
+        such a change is held, for the words beside its buttons (1.35.10). Written only
+        when one of them changes: this runs every tick. The length alone is not written
+        over a saved state that could not all be read, nor while the floor heating still
+        has to be switched off after a restart: until then only the file knows of it."""
+        holds   = self._current_hand_holds()
+        minutes = heating_logic.hand_hold_minutes()
+        waits   = self.store.get("state_not_restored") or self.store.get("en_suite_floor_restore")
+        if (holds != self.store.get("hand_holds", {})
+                or (minutes != self.store.get("hand_hold_minutes") and not waits)):
+            self.store["hand_holds"]        = holds
+            self.store["hand_hold_minutes"] = minutes
             self._save_state()
 
     def _apply_summer_off(self):
@@ -3530,6 +3523,7 @@ class Plugin(indigo.PluginBase):
             try:
                 restore(st)
             except Exception as e:
+                self.store["state_not_restored"] = True
                 _log(f"[State] {what[0].upper()}{what[1:]} could not be restored from "
                      f"plugin_state.json ({type(e).__name__}: {e}), so the plugin starts "
                      f"without that part of its saved state. The other parts are restored "
@@ -3571,6 +3565,7 @@ class Plugin(indigo.PluginBase):
         plugin_state.json.unreadable, and name what it may have held (review 07-12-2026,
         finding 23). It used to be called a fresh start, and the bad file was written
         over at the next save, so nothing was left to look at."""
+        self.store["state_not_restored"] = True
         kept = state_path + ".unreadable"
         try:
             shutil.copy2(state_path, kept)
@@ -3711,6 +3706,7 @@ class Plugin(indigo.PluginBase):
         for key in ("hand_holds", "timed_boost_outcome"):
             value = st.get(key)
             self.store[key] = dict(value) if isinstance(value, dict) else {}
+        self.store["hand_hold_minutes"] = st.get("hand_hold_minutes")
 
     def _load_setpoint_cache(self, cache_path):
         """Load the setpoint cache: what each room was last set to, and what this plugin
@@ -3807,6 +3803,7 @@ class Plugin(indigo.PluginBase):
             "boost_started":                self.store.get("boost_started"),
             "timed_boost_outcome":          self.store.get("timed_boost_outcome", {}),
             "hand_holds":                   self.store.get("hand_holds", {}),
+            "hand_hold_minutes":            heating_logic.hand_hold_minutes(),
             "summer_force_active":          self.store.get("summer_force_active", False),
             "summer_force_expiry":          force_exp.isoformat() if force_exp else None,
             "en_suite_morning_active":      self.store["en_suite_morning_active"],

@@ -711,7 +711,7 @@ def _accepted(dev, value, reply):
     and then the command is taken as sent, as it always was.
 
     From a RAMSES ESP known to answer, no answer is a refusal (audit of batch A2, N1):
-    under Woad, a plugin that stops between the running check and the action gives back
+    a plugin that stops between the running check and the action can give back
     None without raising, and that used to be recorded as a setting sent."""
     get = getattr(reply, "get", None)
     if not callable(get):
@@ -790,6 +790,11 @@ def coerce_hand_hold_mins(value, default=HAND_HOLD_DEFAULT_MINS):
 def set_hand_hold_minutes(value):
     """Set how long a change made through Indigo is held; 0 = until the plan next changes."""
     _HAND_HOLD["minutes"] = coerce_hand_hold_mins(value)
+    return _HAND_HOLD["minutes"]
+
+
+def hand_hold_minutes():
+    """How long a change made by hand is held just now, in minutes (see above)."""
     return _HAND_HOLD["minutes"]
 
 # {"reason": text} while radiator commands are being refused, so it is said once (1.25.0).

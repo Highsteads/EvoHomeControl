@@ -106,3 +106,5 @@ If you run several of my plugins, you can keep keys and addresses in one shared 
 When the file has a value, it is used, whatever the Configure box says. The one exception is the location: the blank copy has `LATITUDE = 0.0` and `LONGITUDE = 0.0`, and when both are still 0.0 the plugin treats them as not filled in and uses the **Latitude** and **Longitude** boxes instead.
 
 Changes to the file take effect when the plugin next starts.
+
+If a line in the file is mistyped, such as a password with no quotes round it, the plugin starts without the file and uses the Configure boxes. The Event Log then says in red which line to look at. It never shows what is on the line.
