@@ -357,3 +357,18 @@ def test_the_page_uses_the_same_rules(hl, plugin_mod, indigo_mod, rig, monkeypat
                                        str(ids["Bedroom 2"]): rig.now + 3600})
     held = p._current_hand_holds()
     assert set(held) == {str(ids["Bedroom 2"])}
+
+
+def test_in_the_summer_shut_off_an_open_window_ends_no_hold(hl, plugin_mod, indigo_mod, rig, monkeypatch):
+    """The shut-off looks at no window, so a radiator turned up by hand has its hour with
+    the window open too (1.36.0): it was listed as held by nobody, with no end."""
+    plans = [(hl.DEV_BEDROOM_3_ID, "Bedroom 3", [PLAN] * 24)]
+    monkeypatch.setattr(plugin_mod, "_room_plans", lambda: plans)
+    monkeypatch.setattr(indigo_mod, "devices", {
+        hl.DEV_BEDROOM_3_ID: Zone(hl.DEV_BEDROOM_3_ID, **_hand(rig, 5)),
+        hl.DEV_BEDROOM_3_WINDOW_ID: Zone(hl.DEV_BEDROOM_3_WINDOW_ID, contact=False)})
+    p = _controller(plugin_mod, active=False)
+    p.store.update(is_boost=False, is_away=False)
+    for summer, held in ((False, set()), (True, {str(hl.DEV_BEDROOM_3_ID)})):
+        p._summer_lockout_active = lambda on=summer: on
+        assert set(p._current_hand_holds()) == held

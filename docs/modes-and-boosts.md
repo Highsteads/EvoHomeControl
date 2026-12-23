@@ -66,7 +66,7 @@ Three things stop a room being boosted: a window or outside door open in that ro
 
 A temperature you set by hand before starting the boost is replaced by the boost. One you set by hand while the boost is running is left alone for its usual hold time.
 
-The boost does not stack on top of the Boost variable. After each heating check the plugin saves what each boosted room is set to, and for a room that is not boosted the reason, which the Dashboards Heating page shows room by room.
+The boost does not stack on top of the Boost variable. After each heating check the plugin saves what each boosted room is set to, and for a room that is not boosted the reason, which the Dashboards Heating page shows room by room. From 1.36.0 that page names the rooms beside its Boost buttons as well.
 
 ## Snow boost
 

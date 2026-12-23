@@ -5,7 +5,7 @@
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
 # Date:        23-12-2026 UK
-# Version:     1.35.10
+# Version:     1.36.0
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -111,6 +111,7 @@ from heating_logic    import (
 )
 import schedules
 import heating_logic
+import page_record
 import timetable_check
 
 # Each radiator and the plan it should carry. The same pairs as _process_all_rooms; the
@@ -219,7 +220,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.35.10"
+PLUGIN_VERSION  = "1.36.0"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -416,7 +417,21 @@ def _atomic_write_json(path, obj, **dump_kwargs):
     Each write gets its OWN temporary file. With one shared "<path>.tmp", two
     writers opened the same file, and the slower one went on writing into it after
     the faster one had renamed it into place - leaving invalid JSON behind.
+
+    A fault names `path`, never that temporary file (1.36.0): its name is another each
+    time, so a full disk read as a new fault at every heating check, and _run_guarded
+    logged it 288 times a day.
     """
+    try:
+        _write_beside(path, obj, dump_kwargs)
+    except OSError as e:
+        if e.errno is None:
+            raise
+        raise type(e)(e.errno, e.strerror, path) from None
+
+
+def _write_beside(path, obj, dump_kwargs):
+    """_atomic_write_json's own work."""
     fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
                                suffix=".tmp", dir=os.path.dirname(path) or ".")
     try:
@@ -1279,6 +1294,10 @@ class Plugin(indigo.PluginBase):
             # heating resumes in, silently skipping the first full dump of the
             # season. None guarantees that dump fires on the first in-season cycle.
             self.store["last_header_hour"] = None
+            self._run_guarded(
+                "HeatingPage", "record for the Heating page",
+                lambda: self._save_heating_page(summer=True),
+                after="The shut-off carries on, and it is tried again at the next heating check.")
             self._update_controller_device(None, 0.0)
             return
 
@@ -1358,6 +1377,8 @@ class Plugin(indigo.PluginBase):
         # Save state
         self.overheat.save_history()
         self._save_setpoint_cache()
+        self._run_guarded("HeatingPage", "record for the Heating page",
+                          self._save_heating_page, after=then)
 
         # Write log files
         self._run_guarded("LogFiles", "writing of the plugin's log files",
@@ -1634,8 +1655,9 @@ class Plugin(indigo.PluginBase):
         is not a hold where the boost decides the room: the boost has replaced it. The
         same goes for one made before Cancel Timed Boost in a room that hold still covers,
         and a room with a window or outside door open is not held either: the open window
-        beats the hand setting (review 07-12-2026, findings 20 and 31). The same rules as
-        the heating cycle, so the page and the radiators agree."""
+        beats the hand setting (review 07-12-2026, findings 20 and 31). Not in the summer
+        shut-off, where no window is looked at and the setting has its hour (1.36.0). The
+        same rules as the heating cycle, so the page and the radiators agree."""
         is_boost = bool(self.store.get("is_boost"))
         timed    = bool(self.store.get("timed_boost_active"))
         replaced = {}
@@ -1656,10 +1678,14 @@ class Plugin(indigo.PluginBase):
             for dev_id, room, _plan in _room_plans():
                 if str(dev_id) in holds:
                     replaced.setdefault(room, float(cancel_since))
-        open_rooms = {room for room, (windows, doors) in heating_logic.ROOM_CONTACTS.items()
-                      if any(_contact_is_open(dev_id) for dev_id in windows + doors)}
+        open_rooms = set() if self._summer_lockout_active() else self._open_rooms()
         return heating_logic.hand_holds(_room_plans(), indigo.devices,
                                         replaced_before=replaced, open_rooms=open_rooms)
+
+    def _open_rooms(self):
+        """The rooms whose radiator an open window or outside door decides now."""
+        return {room for room, (windows, doors) in heating_logic.ROOM_CONTACTS.items()
+                if any(_contact_is_open(dev_id) for dev_id in windows + doors)}
 
     def _start_timed_boost(self, hours):
         """Activate timed boost for 1 or 2 hours on TIMED_BOOST_ROOMS."""
@@ -3847,6 +3873,96 @@ class Plugin(indigo.PluginBase):
             })
         except OSError as e:
             _log(f"[SetpointCache] Write error: {e}", level="WARNING")
+
+    def _guest_rooms(self, hour):
+        """The rooms that _process_all_rooms has on their guest plan now, and what that
+        plan has for this hour."""
+        two, three = bool(self.store.get("is_guest_2")), bool(self.store.get("is_guest_3"))
+        return {room: plan[hour] for room, on, plan in (
+            ("Bathroom",  two or three, schedules.Bathroom_Guest),
+            ("Bedroom 2", two,          schedules.Bedroom_2_Guest),
+            ("Bedroom 3", three,        schedules.Bedroom_3_Guest)) if on}
+
+    def _heating_modes(self):
+        """Away, a mild day and both out, as the check that has just run had them, in the
+        words of page_record.rule_behind()."""
+        weather = getattr(self, "weather", None)
+        outdoor = weather.get_outdoor_temp() if weather else None
+        return {"away":     bool(self.store.get("is_away")),
+                "mild":     outdoor is not None and outdoor > heating_logic.OUTDOOR_TEMP_TRIGGER,
+                "both_out": bool(self.store.get("is_both_out"))}
+
+    def _save_heating_page(self, summer=False):
+        """Write heating_page.json after a heating check: why each radiator has the setting
+        it was sent and which rule stands behind it, the rooms a timed boost warms, the
+        summer shut-off's dates and the En Suite's next morning, for the Heating page of
+        Dashboards (1.36.0). It reports what the check has done and is never read back.
+        `every` is the minutes between checks, so a reader can tell a record that has
+        stopped being written. `bothOut` is what is taken off every plan while both are
+        out, in degrees, and 0 while they are not. `floorId` is the floor's thermostat,
+        named also when no run of it is to come: this plugin switches it on and off."""
+        now    = datetime.now(heating_logic.HOUSE_TZ)
+        plans  = _room_plans()
+        hand   = self._current_hand_holds()
+        away   = self._away_mode_on()
+        season = self._summer_window_active()
+        forced = bool(self.store.get("summer_force_active"))
+        ends   = self.store.get("summer_force_expiry") if forced else None
+        ends   = _as_aware(ends) if ends is not None else None
+        modes  = {} if summer else self._heating_modes()
+        shut   = {room for _dev_id, room, _plan in plans
+                  if heating_logic.door_shut_beats_hand(room, None)}
+        if summer:
+            drying = ((DEV_EN_SUITE_ID, self._en_suite_run_temp())
+                      if self.store.get("en_suite_drying_active") else None)
+            rooms = page_record.summer_rooms(plans, RADIATORS_OFF_TEMP, hand, drying, shut)
+        else:
+            rooms = page_record.rooms(
+                plans, self.store.get("last_setpoints", {}), self.store.get("last_messages", {}),
+                by_hand=hand, faults=self.store.get("room_faults") or {},
+                refused=heating_logic.refused_now(),
+                guests=self._guest_rooms(now.hour), open_rooms=self._open_rooms(),
+                door_shut=shut, modes=modes,
+                cancelled=heating_logic.valid_cancel_holds(self.store.get("cancel_boost_holds")))
+
+        def heated(begins):
+            """False for a morning inside the summer shut-off, unless the 24 hours of
+            Force Heating On still run then."""
+            if not (self._summer_enabled()
+                    and is_within_summer_off(begins.date(), *self._summer_window())):
+                return True
+            return ends is not None and begins < ends
+
+        done    = self.store.get("en_suite_morning_cancelled_date") == now.strftime("%Y-%m-%d")
+        morning = bool(self.store.get("en_suite_morning_active"))
+        early   = bool(self.store.get("en_suite_floor_early"))
+        start   = heating_logic.floor_start_hour()
+        room = floor = None
+        if not away:
+            room  = page_record.daily_run(now, 6, 10, morning, done, heated)
+            floor = page_record.daily_run(now, start, 10, morning or early, done, heated)
+        if room:
+            room.update(id=DEV_EN_SUITE_ID, temp=EN_SUITE_MORNING_TEMP)
+        if floor:
+            # Its window, for a floor that is off in its own hours: open, or a sensor that
+            # says nothing, and then it stays off too. Force Heating On ends it as it ends.
+            floor.update(id=DEV_EN_SUITE_FLOOR_THERMOSTAT_ID, temp=heating_logic.floor_heat_temp(),
+                         window=heating_logic.contact_reading(DEV_EN_SUITE_WINDOW_ID)[0])
+            if ends is not None:
+                floor["until"] = min(floor["until"], int(ends.timestamp()))
+        _atomic_write_json(os.path.join(self.data_dir, page_record.FILE_NAME), {
+            "version": page_record.VERSION,
+            "at":      int(now.timestamp()),
+            "every":   self._run_interval_mins(),
+            "rooms":   rooms,
+            "boost":   page_record.boost(plans, schedules.TIMED_BOOST_ROOMS, schedules.BOOST_TARGETS),
+            "bothOut": heating_logic.BOTH_OUT_OFFSET if modes.get("both_out") else 0,
+            "summer":  page_record.summer(self._summer_enabled(), season, forced,
+                                          self._summer_window(), now, ends),
+            "morning": room,
+            "floor":   floor,
+            "floorId": DEV_EN_SUITE_FLOOR_THERMOSTAT_ID,
+        })
 
     # -----------------------------------------------------------------------
     # Library guard

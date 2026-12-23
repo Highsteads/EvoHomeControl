@@ -144,6 +144,7 @@ def body(plugin_mod, monkeypatch):
     p._log_hourly_header            = lambda *a, **k: steps.append("header")
     p._process_all_rooms            = lambda *a, **k: steps.append("rooms")
     p._record_boost_outcome         = lambda: steps.append("outcome")
+    p._save_heating_page            = lambda **k: steps.append("page")
     p._flush_log_buffers            = lambda hourly: steps.append("files")
     p._update_controller_device     = lambda *a: steps.append("controller")
     return types.SimpleNamespace(p=p, lines=lines, steps=steps)
@@ -169,6 +170,7 @@ def test_a_failing_hourly_header_does_not_stop_the_rooms(body):
 
 @pytest.mark.parametrize("step,attr", [
     ("outcome", "_record_boost_outcome"),
+    ("page", "_save_heating_page"),
     ("files", "_flush_log_buffers"),
 ])
 def test_a_failing_report_step_does_not_stop_the_rest(body, step, attr):

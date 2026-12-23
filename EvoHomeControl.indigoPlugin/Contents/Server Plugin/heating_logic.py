@@ -735,6 +735,11 @@ def last_refusal(dev):
         return None
 
 
+def refused_now():
+    """The device ids of the zones whose last command RAMSES ESP refused."""
+    return set(_REFUSED)
+
+
 # ---------------------------------------------------------------------------
 # CHANGES MADE BY HAND (1.16.0)
 # ---------------------------------------------------------------------------

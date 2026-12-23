@@ -90,6 +90,7 @@ def test_record_outcome_only_while_boosting(plugin_mod, monkeypatch):
     monkeypatch.setattr(plugin_mod.schedules, "TIMED_BOOST_ROOMS", set(TARGETS), raising=False)
     monkeypatch.setattr(plugin_mod.schedules, "BOOST_TARGETS", TARGETS, raising=False)
     p = object.__new__(plugin_mod.Plugin)
+    p.pluginPrefs = {"summerLockoutEnabled": False}
     p._save_state = Mock()
     p.store = {"timed_boost_active": False, "timed_boost_outcome": {"x": 1}}
     p._record_boost_outcome()

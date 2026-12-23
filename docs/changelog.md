@@ -7,6 +7,16 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.36.0 - 23 December 2026
+
+The reasons behind the radiators' settings, for the Heating page of my Dashboards plugin.
+
+- **Each radiator's reason is saved.** After every heating check the plugin writes down what it set each radiator to and why: an open window or outside door, the Conservatory's sliding door, a day above 14 degrees outside, away, both out, the En Suite's morning, a cancelled boost, a room that is over its plan, one set by hand or one that did not take its setting. Until now a page could only see the figure, so a Conservatory held at 12 degrees by its sliding door looked like one that somebody had turned down.
+- **So is the rule behind it.** A room that is over its plan, or has its window open, goes back to its timetable afterwards on most days, but not while its sliding door is shut, you are away or it is a mild day. The plugin names the rule that decides the room then, says when the hold after a cancelled boost ends and what a guest plan has for the hour, and marks the rooms where a change by hand would be put back.
+- **What is coming is saved too.** The page is told which rooms a timed boost warms, the dates of the summer shut-off and when it next begins or ends, and when the En Suite's warm morning and its floor heating are next due.
+- Dashboards 3.110.1 or later shows all of this. An older version takes no notice of it.
+- It is a report and nothing more. The heating never reads it back, and no room is heated any differently.
+
 ## 1.35.10 - 23 December 2026
 
 A mistyped line in the shared secrets file no longer stops the heating.
