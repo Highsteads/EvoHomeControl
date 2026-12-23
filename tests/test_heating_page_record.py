@@ -538,6 +538,82 @@ def test_with_the_summer_shut_off_switched_off_there_is_none(p):
     assert _clock(got["morning"]["from"]) == "2026-07-02 06:00"
 
 
+# ------------------------------------ a setting that the radiator does not show yet
+
+ASKED = [{"id": 11, "room": "Study", "why": "", "temp": 18.0, "rule": ""},
+         {"id": 12, "room": "Lounge", "why": "warm", "temp": 12.0, "rule": ""}]
+
+
+def test_a_radiator_that_has_not_answered_yet_is_told_with_the_time_it_was_asked():
+    got = page_record.unanswered(ASKED, {11: 19.0, 12: 12.0}, None, 1000.9)
+    assert got == [{**ASKED[0], "asked": 1000}, ASKED[1]]
+    assert "asked" not in ASKED[0], "the list that was handed in is left as it was"
+
+
+def test_the_time_is_that_of_the_first_asking_for_as_long_as_the_same_is_asked_for():
+    first  = page_record.unanswered(ASKED, {11: 19.0, 12: 12.0}, [], 1000)
+    second = page_record.unanswered(ASKED, {11: 19.0, 12: 12.0}, first, 1300)
+    assert second[0]["asked"] == 1000
+    lower  = [{**ASKED[0], "temp": 16.0}, ASKED[1]]
+    assert page_record.unanswered(lower, {11: 19.0, 12: 12.0}, second, 1600)[0]["asked"] == 1600
+    took   = page_record.unanswered(ASKED, {11: 18.0, 12: 12.0}, second, 1600)
+    assert "asked" not in took[0]
+    assert page_record.unanswered(ASKED, {11: 19.0}, took, 1900)[0]["asked"] == 1900, "it was answered in between"
+
+
+@pytest.mark.parametrize("why", ["hand", "refused"])
+def test_where_the_figure_is_an_older_one_nothing_is_waited_for(why):
+    assert "asked" not in page_record.unanswered([{**ASKED[0], "why": why}], {11: 21.0}, None, 1000)[0]
+
+
+@pytest.mark.parametrize("shown", [{}, {11: None}, {11: "n/a"}, {11: float("nan")}, {11: 18.0}, {11: 18.2}, {11: 17.8}])
+def test_a_radiator_that_cannot_be_read_or_has_its_setting_is_not_waited_for(shown):
+    assert "asked" not in page_record.unanswered(ASKED[:1], shown, None, 1000)[0]
+
+
+def _shows(indigo_mod, monkeypatch, plugin_mod, bathroom, conservatory=12.0):
+    made = {plugin_mod.DEV_BATHROOM_ID: bathroom, plugin_mod.DEV_CONSERVATORY_ID: conservatory}
+    monkeypatch.setattr(indigo_mod, "devices", {i: types.SimpleNamespace(id=i, states={"setpointHeat": v}) for i, v in made.items()})
+
+
+def test_the_record_waits_for_the_answer_and_no_longer(p, plugin_mod, indigo_mod, monkeypatch):
+    asked = lambda: {r["room"]: r.get("asked") for r in (p._save_heating_page(), p.read())[1]["rooms"]}
+    start = int(p.now.timestamp())
+    _shows(indigo_mod, monkeypatch, plugin_mod, 18.0)
+    assert asked() == {"Bathroom": start, "Conservatory": None}
+    p.now += timedelta(minutes=5)
+    assert asked() == {"Bathroom": start, "Conservatory": None}, "a message that was lost: since the first time"
+    _shows(indigo_mod, monkeypatch, plugin_mod, 12.0)
+    assert asked() == {"Bathroom": None, "Conservatory": None}
+
+
+def test_a_zone_kept_off_its_setting_by_its_own_limit_is_not_waited_for(p, hl, plugin_mod, indigo_mod, monkeypatch):
+    p.store["last_setpoints"]["Bathroom"] = 22.0
+    _shows(indigo_mod, monkeypatch, plugin_mod, 20.0)
+    cap = {plugin_mod.DEV_BATHROOM_ID: (22.0, 20.0)}
+    monkeypatch.setattr(hl, "_CLAMPED", cap)
+    p._save_heating_page()
+    assert [r.get("asked") for r in p.read()["rooms"]] == [None, None]
+    assert cap == {plugin_mod.DEV_BATHROOM_ID: (22.0, 20.0)}, "the record of the limit is only looked at"
+    _shows(indigo_mod, monkeypatch, plugin_mod, 16.0)
+    p._save_heating_page()
+    assert p.read()["rooms"][0]["asked"] == int(p.now.timestamp()), "that is another setting, not the limit's"
+
+
+def test_a_radiator_with_no_setting_to_read_stops_nothing(p, plugin_mod, indigo_mod, monkeypatch):
+    for states in ({}, {"setpointHeat": None}, {"setpointHeat": "n/a"}):
+        monkeypatch.setattr(indigo_mod, "devices", {plugin_mod.DEV_BATHROOM_ID: types.SimpleNamespace(id=1, states=states)})
+        p._save_heating_page()
+        assert [r.get("asked") for r in p.read()["rooms"]] == [None, None]
+
+
+def test_the_summers_own_setting_is_waited_for_too(p, plugin_mod, indigo_mod, monkeypatch):
+    _shows(indigo_mod, monkeypatch, plugin_mod, 18.0, 8.0)
+    p._save_heating_page(summer=True)
+    assert {r["room"]: r.get("asked") for r in p.read()["rooms"] if r["room"] in ("Bathroom", "Conservatory")} == {
+        "Bathroom": int(p.now.timestamp()), "Conservatory": None}
+
+
 def test_no_step_of_the_heating_reads_it_back(hl, plugin_mod):
     folder = os.path.dirname(plugin_mod.__file__)
     for name in sorted(n for n in os.listdir(folder) if n.endswith(".py")):

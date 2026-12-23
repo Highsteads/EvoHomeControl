@@ -1082,6 +1082,15 @@ def _clamped_at(dev, wanted, shown):
             and abs(clamp[1] - float(shown)) <= TEMP_CHANGE_TOLERANCE)
 
 
+def limit_keeps(dev_id, wanted, shown):
+    """True when the zone's own limit is on record as keeping `wanted` at `shown`. It only
+    looks, for the Heating page's record: _clamped_at() can end the record it reads."""
+    clamp = _CLAMPED.get(int(dev_id))
+    return (clamp is not None
+            and abs(clamp[0] - float(wanted)) <= TEMP_CHANGE_TOLERANCE
+            and abs(clamp[1] - float(shown)) <= TEMP_CHANGE_TOLERANCE)
+
+
 def _announce_clamp(room, dev, log_buffer=None):
     """Say once per zone and temperature that the controller caps this room's setting
     at the zone's own maximum."""

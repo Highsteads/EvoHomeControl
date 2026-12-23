@@ -5,7 +5,7 @@
 #              Converted from EvoHome_Radiator_Update.py v8.14
 # Author:      CliveS & Claude Opus 5, Claude Opus 5.5, Claude Fable 5.2 & Codex GPT-6; Codex GPT-6 (1.23.0)
 # Date:        23-12-2026 UK
-# Version:     1.36.0
+# Version:     1.36.1
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -220,7 +220,7 @@ _MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
 # Constants
 # ---------------------------------------------------------------------------
 PLUGIN_NAME     = "EvoHome Heating Controller"
-PLUGIN_VERSION  = "1.36.0"
+PLUGIN_VERSION  = "1.36.1"
 POLL_SLEEP_SECS = 30   # runConcurrentThread inner sleep
 
 # The Boost variable has no end of its own, and while it is yes the boosted rooms skip
@@ -3892,6 +3892,20 @@ class Plugin(indigo.PluginBase):
                 "mild":     outdoor is not None and outdoor > heating_logic.OUTDOOR_TEMP_TRIGGER,
                 "both_out": bool(self.store.get("is_both_out"))}
 
+    def _settings_shown(self, entries):
+        """{device id: the setting that its radiator shows now} for the entries of the page's
+        record. Left out: one that cannot be read, and one whose own limit in the controller
+        keeps it from the setting it was sent, which it will never show."""
+        shown = {}
+        for entry in entries:
+            try:
+                setting = float(indigo.devices[entry["id"]].states.get("setpointHeat"))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if not heating_logic.limit_keeps(entry["id"], entry["temp"], setting):
+                shown[entry["id"]] = setting
+        return shown
+
     def _save_heating_page(self, summer=False):
         """Write heating_page.json after a heating check: why each radiator has the setting
         it was sent and which rule stands behind it, the rooms a timed boost warms, the
@@ -3924,6 +3938,9 @@ class Plugin(indigo.PluginBase):
                 guests=self._guest_rooms(now.hour), open_rooms=self._open_rooms(),
                 door_shut=shut, modes=modes,
                 cancelled=heating_logic.valid_cancel_holds(self.store.get("cancel_boost_holds")))
+        rooms = page_record.unanswered(rooms, self._settings_shown(rooms),
+                                       self.store.get("page_rooms"), now.timestamp())
+        self.store["page_rooms"] = rooms
 
         def heated(begins):
             """False for a morning inside the summer shut-off, unless the 24 hours of

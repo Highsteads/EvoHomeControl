@@ -129,6 +129,6 @@ Everything else goes to the plugin's own daily files, which are kept for 14 days
 
 They are in your Indigo folder, such as `Indigo 2025.2`, under `Preferences`, `Plugins`, `com.clives.indigoplugin.evohomecontrol`, `logs`.
 
-After every heating check the plugin also writes `heating_page.json`, one folder up from the logs: what it set each radiator to and why, the rule that decides the room once that has passed, the rooms a timed boost warms, the summer shut-off's dates, and when the En Suite's warm morning and its floor heating are next due. A room that is over its plan has "warm" as its reason, with the rule behind it beside it. The Heating page of my Dashboards plugin (3.110.1 or later) reads it. The heating itself never does.
+After every heating check the plugin also writes `heating_page.json`, one folder up from the logs: what it set each radiator to and why, the rule that decides the room once that has passed, the rooms a timed boost warms, the summer shut-off's dates, and when the En Suite's warm morning and its floor heating are next due. A room that is over its plan has "warm" as its reason, with the rule behind it beside it. For a radiator that does not show its new setting yet, it adds since when it has been asked for it. The Heating page of my Dashboards plugin (3.110.1 or later) reads it. The heating itself never does.
 
 If you have Indigo variables named `solcast_today_kwh` and `solcast_tomorrow_kwh`, the hourly report shows those solar forecasts as well.

@@ -10,7 +10,7 @@
 #              heating. No Indigo in here, so every function can be tested with plain values.
 # Author:      CliveS & Claude Opus 5.6
 # Date:        23-12-2026
-# Version:     1.0
+# Version:     1.1 (since when a radiator has been asked for a setting it does not show)
 
 from datetime import datetime, timedelta
 
@@ -139,6 +139,27 @@ def summer_rooms(plans, off_temp, by_hand=(), drying=None, door_shut=()):
             entry.update(why="drying", temp=float(drying[1]))
         if room in door_shut:
             entry["firm"] = True
+        out.append(entry)
+    return out
+
+
+def unanswered(entries, shown, before, now):
+    """entries, with "asked" on each one whose radiator does not show its setting yet: since
+    when it has been asked for that setting, in seconds since the epoch. A radiator takes
+    half a minute or so to answer, and until then what it shows and the reason given here
+    do not go together.
+
+    shown: {device id: the setting the radiator shows now}; one that is left out is not
+    judged. before: the entries of the last record, so the time stays that of the first
+    asking for as long as the same setting is asked for. Not judged either: a room set by
+    hand, and one whose last setting was refused, because temp is an older one there."""
+    since = {e["id"]: (e["temp"], e["asked"]) for e in before or () if "asked" in e}
+    out = []
+    for entry in entries:
+        entry, has = dict(entry), _number(shown.get(entry["id"]))
+        if entry["why"] not in (HAND, REFUSED) and has is not None and abs(has - entry["temp"]) >= 0.25:
+            temp, asked = since.get(entry["id"], (None, None))
+            entry["asked"] = asked if temp == entry["temp"] else int(now)
         out.append(entry)
     return out
 

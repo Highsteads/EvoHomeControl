@@ -7,6 +7,12 @@ nav_order: 12
 
 The newest version is at the top.
 
+## 1.36.1 - 23 December 2026
+
+An addition to the reasons that the Heating page of my Dashboards plugin reads.
+
+- **The page is told when a radiator has not answered yet.** A radiator takes a few seconds to show a new setting, and sometimes up to three quarters of a minute. The plugin now writes down since when it has been waiting for each one, so Dashboards 3.110.3 can go by the setting that was sent, and can say so when a radiator has not taken it after two minutes. A zone that its own limit in the Evohome controller keeps from a setting is not waited for. No room is heated any differently.
+
 ## 1.36.0 - 23 December 2026
 
 The reasons behind the radiators' settings, for the Heating page of my Dashboards plugin.

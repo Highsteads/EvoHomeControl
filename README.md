@@ -2,7 +2,7 @@
 
 **Runs a Honeywell Evohome house room by room from Indigo, around the clock, with no cloud involved.**
 
-**Version:** 1.36.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
+**Version:** 1.36.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2025.2 or later and my RAMSES ESP plugin
 
 **[Read the full guide](https://highsteads.github.io/EvoHomeControl/)** — setting up, how each room's temperature is decided, and what to do when something goes wrong.
 
@@ -47,6 +47,8 @@ It needs:
 The [full guide](https://highsteads.github.io/EvoHomeControl/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v1.36.1** - The plugin now also writes down when a radiator has not shown its new setting yet, so the Heating page of Dashboards 3.110.3 no longer says that a room was turned down while its radiator is still answering. No room is heated any differently.
 
 **v1.36.0** - After every heating check the plugin now writes down why each radiator is set as it is, such as an open window, the sliding door or a mild day, and which rule decides the room after that, so the Heating page of Dashboards 3.110.1 can say so. It also gives the page the rooms a boost warms, the summer shut-off's dates and the En Suite's next warm morning. No room is heated any differently.
 
